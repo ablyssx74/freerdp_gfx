@@ -31,12 +31,16 @@
 #include "haiku_freerdp.h"
 #include "haiku_view.h"
 
+// winpr, after Windows, makes this name a macro
+#undef DispatchMessage
+
 class RDPWindow : public BWindow {
 	public:
 						RDPWindow(BRect rect, const char* name, freerdp *instance);
 		virtual			~RDPWindow();
 
 		virtual void 	MessageReceived(BMessage *message);
+		virtual void	DispatchMessage(BMessage* message, BHandler* handler);
 		bool			QuitRequested();
 		
 		void 			SetInstance(freerdp *instance);

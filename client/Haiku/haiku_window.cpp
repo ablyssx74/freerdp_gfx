@@ -65,6 +65,26 @@ RDPWindow::~RDPWindow()
 	be_clipboard->StopWatching(this);
 }
 
+#undef DispatchMessage
+
+// Every key goes to the server. Left to BWindow, the ones pressed with Haiku's shortcut key are kept here: copy, paste,
+// cut and select all are never sent, and Q ends the program.
+void
+RDPWindow::DispatchMessage(BMessage* message, BHandler* handler)
+{
+	switch (message->what) {
+		case B_KEY_DOWN:
+		case B_UNMAPPED_KEY_DOWN:
+		case B_KEY_UP:
+		case B_UNMAPPED_KEY_UP:
+			MessageReceived(message);
+			break;
+		default:
+			BWindow::DispatchMessage(message, handler);
+			break;
+	}
+}
+
 void
 RDPWindow::MessageReceived(BMessage *message)
 {

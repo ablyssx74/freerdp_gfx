@@ -1,7 +1,19 @@
 --- a/client/Haiku/haiku_freerdp.cpp
 +++ b/client/Haiku/haiku_freerdp.cpp
-@@ -38,6 +38,10 @@
+@@ -24,6 +24,8 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <sched.h>
++#include <termios.h>
++#include <unistd.h>
+ 
+ #include "haiku_freerdp.h"
+ #include "haiku_window.h"
+@@ -36,10 +38,73 @@
+ #include <Bitmap.h>
+ #include <Screen.h>
  #include <View.h>
++#include <Alert.h>
  #include <Rect.h>
  
 +#include <freerdp/gdi/gfx.h>
@@ -10,18 +22,81 @@
 +
  #define TAG CLIENT_TAG("haiku")
  
++// Set once the server has sent a picture, or opened the channel for one: the sign-in was accepted.
++static bool haiku_signed_in = false;
++
++// Reads one line from the Terminal, without showing it when hidden.
++static char* haiku_ask(const char* what, bool hidden)
++{
++	struct termios shown, silent;
++	char line[512];
++
++	fprintf(stderr, "%s: ", what);
++	fflush(stderr);
++
++	bool restore = hidden && tcgetattr(STDIN_FILENO, &shown) == 0;
++	if (restore) {
++		silent = shown;
++		silent.c_lflag &= ~ECHO;
++		tcsetattr(STDIN_FILENO, TCSAFLUSH, &silent);
++	}
++
++	char* read = fgets(line, sizeof(line), stdin);
++
++	if (restore) {
++		tcsetattr(STDIN_FILENO, TCSAFLUSH, &shown);
++		fputc('\n', stderr);
++	}
++	if (read == NULL)
++		return NULL;
++
++	line[strcspn(line, "\r\n")] = '\0';
++	char* answer = _strdup(line);
++	memset(line, 0, sizeof(line));
++	return answer;
++}
++
++// FreeRDP asks for a password itself only with network level authentication. A server without it, such as KDE's, is sent
++// an empty one and ends the session, so ask before connecting. False if there is no answer.
++static bool haiku_ask_credentials(rdpSettings* settings)
++{
++	if (!isatty(STDIN_FILENO) || settings->CredentialsFromStdin || settings->SmartcardLogon || settings->PasswordHash != NULL
++		|| (settings->Password != NULL && settings->Password[0] != '\0'))
++		return true;
++
++	if (settings->Username == NULL || settings->Username[0] == '\0') {
++		free(settings->Username);
++		if ((settings->Username = haiku_ask("User name", false)) == NULL)
++			return false;
++	}
++
++	free(settings->Password);
++	return (settings->Password = haiku_ask("Password", true)) != NULL;
++}
++
++static void haiku_tell(const char* message)
++{
++	fprintf(stderr, "%s\n", message);
++	(new BAlert("FreeRDP", message, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
++}
++
  static void haiku_OnChannelConnectedEventHandler(void* context, ChannelConnectedEventArgs* e)
-@@ -55,6 +59,9 @@
+ {
+ 	rdpSettings* settings;
+@@ -55,6 +120,12 @@
  
  	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
  		haiku_cliprdr_init(hfc, (CliprdrClientContext*)e->pInterface);
 +	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
++	{
 +		// the graphics pipeline is drawn into the same picture as everything else
++		haiku_signed_in = true;
 +		gdi_graphics_pipeline_init(((rdpContext*)context)->gdi, (RdpgfxClientContext*)e->pInterface);
++	}
  }
  
  static void haiku_OnChannelDisconnectedEventHandler(void* context,
-@@ -73,6 +80,8 @@
+@@ -73,6 +144,8 @@
  
  	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
  		haiku_cliprdr_uninit(hfc, (CliprdrClientContext*)e->pInterface);
@@ -30,7 +105,15 @@
  }
  
  static int haiku_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
-@@ -126,6 +135,46 @@
+@@ -96,6 +169,7 @@
+ 
+ static BOOL haiku_end_paint(rdpContext* context)
+ {
++	haiku_signed_in = true;
+ 	HaikuContext* h_context = (HaikuContext*)context;
+ 	rdpGdi* gdi = context->gdi;
+ 
+@@ -126,6 +200,46 @@
  	return TRUE;
  }
  
@@ -77,7 +160,7 @@
  static BOOL haiku_pre_connect(freerdp* instance)
  {
  	int rc;
-@@ -196,6 +245,7 @@
+@@ -196,6 +310,7 @@
  
  	instance->update->BeginPaint = haiku_begin_paint;
  	instance->update->EndPaint = haiku_end_paint;
@@ -85,7 +168,7 @@
  
  	if (h_context->window == NULL)
  	{
-@@ -214,6 +264,17 @@
+@@ -214,6 +329,17 @@
  			snprintf(wndTitle, 255, "FreeRDP: %S:%u", settings->ServerHostname, settings->ServerPort);
  
  		h_context->window = new RDPWindow(rect, wndTitle, instance);
@@ -103,6 +186,57 @@
  		h_context->window->Show();
  	}
  	return TRUE;
+@@ -263,6 +389,14 @@
+ 	if (!freerdp_connect(instance))
+ 	{
+ 		WLog_ERR(TAG, "connection failure");
++		switch (freerdp_get_last_error(context)) {
++			case FREERDP_ERROR_AUTHENTICATION_FAILED:
++			case FREERDP_ERROR_CONNECT_LOGON_FAILURE:
++			case FREERDP_ERROR_CONNECT_WRONG_PASSWORD:
++			case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
++				haiku_tell("Sign-in failed: check the user name and password.");
++				break;
++		}
+ 		return 0;
+ 	}
+ 
+@@ -276,7 +410,10 @@
+ 			break;
+ 		}
+ 
+-		status = WaitForMultipleObjects(nCount, handles, FALSE, INFINITE);
++		// Not INFINITE: what the server sends along with the end of the sign-in has already been read from the socket and
++		// waits inside FreeRDP, so the socket never wakes this for it. The server waits for the answer, and the window
++		// stayed black.
++		status = WaitForMultipleObjects(nCount, handles, FALSE, 100);
+ 
+ 		if (status == WAIT_FAILED)
+ 		{
+@@ -302,7 +439,13 @@
+ 		}
+ 	}
+ 
++	// KDE's server checks the password after the connection is made, and ends the session when it is wrong. It says no more
++	// than that an administrator did it, so go by that happening before there was anything to see.
++	bool refused = !haiku_signed_in && freerdp_error_info(instance) == ERRINFO_RPC_INITIATED_DISCONNECT;
++
+ 	freerdp_disconnect(instance);
++	if (refused)
++		haiku_tell("Sign-in failed: the server ended the session at once. Check the user name and password.");
+ 	ExitThread(0);
+ 	return 0;
+ }
+@@ -367,6 +510,9 @@
+ 		goto fail;
+ 	}
+ 
++	if (settings->ServerHostname != NULL && !haiku_ask_credentials(settings))
++		goto fail;
++
+ 	if (!(appThread = CreateThread(NULL, 0, haiku_haiku_app_thread_proc, &appThreadReady, 0, NULL)))
+ 		WLog_ERR(TAG, "Failed to create app thread");
+ 
 --- a/client/Haiku/haiku_view.cpp
 +++ b/client/Haiku/haiku_view.cpp
 @@ -19,6 +19,8 @@
@@ -258,7 +392,34 @@
  		int		Height() { return buffer_height; };
 --- a/client/Haiku/haiku_window.cpp
 +++ b/client/Haiku/haiku_window.cpp
-@@ -109,7 +109,7 @@
+@@ -65,6 +65,26 @@
+ 	be_clipboard->StopWatching(this);
+ }
+ 
++#undef DispatchMessage
++
++// Every key goes to the server. Left to BWindow, the ones pressed with Haiku's shortcut key are kept here: copy, paste,
++// cut and select all are never sent, and Q ends the program.
++void
++RDPWindow::DispatchMessage(BMessage* message, BHandler* handler)
++{
++	switch (message->what) {
++		case B_KEY_DOWN:
++		case B_UNMAPPED_KEY_DOWN:
++		case B_KEY_UP:
++		case B_UNMAPPED_KEY_UP:
++			MessageReceived(message);
++			break;
++		default:
++			BWindow::DispatchMessage(message, handler);
++			break;
++	}
++}
++
+ void
+ RDPWindow::MessageReceived(BMessage *message)
+ {
+@@ -109,7 +129,7 @@
  		case B_MOUSE_WHEEL_CHANGED:
  			{
  				rdpInput* input = instance->input;
@@ -267,3 +428,22 @@
  
  			 	float shift=0;
  				UINT16 flags;
+--- a/client/Haiku/haiku_window.h
++++ b/client/Haiku/haiku_window.h
+@@ -31,12 +31,16 @@
+ #include "haiku_freerdp.h"
+ #include "haiku_view.h"
+ 
++// winpr, after Windows, makes this name a macro
++#undef DispatchMessage
++
+ class RDPWindow : public BWindow {
+ 	public:
+ 						RDPWindow(BRect rect, const char* name, freerdp *instance);
+ 		virtual			~RDPWindow();
+ 
+ 		virtual void 	MessageReceived(BMessage *message);
++		virtual void	DispatchMessage(BMessage* message, BHandler* handler);
+ 		bool			QuitRequested();
+ 		
+ 		void 			SetInstance(freerdp *instance);
