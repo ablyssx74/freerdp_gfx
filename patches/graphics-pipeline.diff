@@ -1,6 +1,6 @@
 --- a/client/Haiku/haiku_freerdp.cpp
 +++ b/client/Haiku/haiku_freerdp.cpp
-@@ -24,6 +24,8 @@
+@@ -24,8 +24,12 @@
  #include <stdio.h>
  #include <string.h>
  #include <sched.h>
@@ -8,8 +8,12 @@
 +#include <unistd.h>
  
  #include "haiku_freerdp.h"
++// winpr, after Windows, makes this name a macro: not for Haiku's classes, included from here on
++#undef DispatchMessage
  #include "haiku_window.h"
-@@ -36,10 +38,73 @@
+ #include "haiku_view.h"
+ #include "haiku_clipboard.h"
+@@ -36,10 +40,94 @@
  #include <Bitmap.h>
  #include <Screen.h>
  #include <View.h>
@@ -80,10 +84,31 @@
 +	(new BAlert("FreeRDP", message, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
 +}
 +
++// the connection, and set once its thread has finished with it
++static freerdp* haiku_instance = NULL;
++static HANDLE haiku_client_done = NULL;
++
++// Haiku asks every program to quit before it restarts or shuts down, and gives up if one says no, as a window of this one
++// does: closing it only ends the connection, and the program leaves when that is over. So answer for the program here.
++class HaikuApp : public BApplication {
++public:
++	HaikuApp() : BApplication("application/x-vnd.freerdp") {}
++
++	virtual bool QuitRequested()
++	{
++		if (haiku_instance != NULL) {
++			freerdp_abort_connect(haiku_instance);
++			// let the connection's thread close its window first; not for ever
++			WaitForSingleObject(haiku_client_done, 3000);
++		}
++		return true;
++	}
++};
++
  static void haiku_OnChannelConnectedEventHandler(void* context, ChannelConnectedEventArgs* e)
  {
  	rdpSettings* settings;
-@@ -55,6 +120,12 @@
+@@ -55,6 +143,12 @@
  
  	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
  		haiku_cliprdr_init(hfc, (CliprdrClientContext*)e->pInterface);
@@ -96,7 +121,7 @@
  }
  
  static void haiku_OnChannelDisconnectedEventHandler(void* context,
-@@ -73,6 +144,8 @@
+@@ -73,6 +167,8 @@
  
  	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
  		haiku_cliprdr_uninit(hfc, (CliprdrClientContext*)e->pInterface);
@@ -105,7 +130,7 @@
  }
  
  static int haiku_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
-@@ -96,6 +169,7 @@
+@@ -96,6 +192,7 @@
  
  static BOOL haiku_end_paint(rdpContext* context)
  {
@@ -113,7 +138,7 @@
  	HaikuContext* h_context = (HaikuContext*)context;
  	rdpGdi* gdi = context->gdi;
  
-@@ -126,6 +200,46 @@
+@@ -126,6 +223,46 @@
  	return TRUE;
  }
  
@@ -160,7 +185,7 @@
  static BOOL haiku_pre_connect(freerdp* instance)
  {
  	int rc;
-@@ -196,6 +310,7 @@
+@@ -196,6 +333,7 @@
  
  	instance->update->BeginPaint = haiku_begin_paint;
  	instance->update->EndPaint = haiku_end_paint;
@@ -168,7 +193,7 @@
  
  	if (h_context->window == NULL)
  	{
-@@ -214,6 +329,17 @@
+@@ -214,6 +352,17 @@
  			snprintf(wndTitle, 255, "FreeRDP: %S:%u", settings->ServerHostname, settings->ServerPort);
  
  		h_context->window = new RDPWindow(rect, wndTitle, instance);
@@ -186,7 +211,37 @@
  		h_context->window->Show();
  	}
  	return TRUE;
-@@ -263,6 +389,14 @@
+@@ -234,8 +383,9 @@
+ 
+ 	if (h_context->window != NULL)
+ 	{
+-		h_context->window->Lock();
+-		h_context->window->Quit();
++		// the window is gone already if the program was told to quit and did not wait long enough
++		if (h_context->window->Lock())
++			h_context->window->Quit();
+ 	}
+ 
+ 	gdi_free(instance);
+@@ -243,7 +393,7 @@
+ 
+ static DWORD WINAPI haiku_haiku_app_thread_proc(LPVOID arg)
+ {
+-	BApplication app("application/x-vnd.freerdp");
++	HaikuApp app;
+ 	*(BOOL*)arg = TRUE;
+ 	app.Run();
+ 
+@@ -252,7 +402,7 @@
+ }
+ 
+ 
+-static DWORD WINAPI haiku_client_thread_proc(LPVOID arg)
++static DWORD haiku_client_run(LPVOID arg)
+ {
+ 	rdpContext* context = (rdpContext*)arg;
+ 	freerdp* instance = context->instance;
+@@ -263,6 +413,14 @@
  	if (!freerdp_connect(instance))
  	{
  		WLog_ERR(TAG, "connection failure");
@@ -201,7 +256,7 @@
  		return 0;
  	}
  
-@@ -276,7 +410,10 @@
+@@ -276,7 +434,10 @@
  			break;
  		}
  
@@ -213,7 +268,7 @@
  
  		if (status == WAIT_FAILED)
  		{
-@@ -302,7 +439,13 @@
+@@ -302,7 +463,20 @@
  		}
  	}
  
@@ -224,15 +279,25 @@
  	freerdp_disconnect(instance);
 +	if (refused)
 +		haiku_tell("Sign-in failed: the server ended the session at once. Check the user name and password.");
++	return 0;
++}
++
++static DWORD WINAPI haiku_client_thread_proc(LPVOID arg)
++{
++	haiku_client_run(arg);
++	SetEvent(haiku_client_done);
  	ExitThread(0);
  	return 0;
  }
-@@ -367,6 +510,9 @@
+@@ -367,6 +541,12 @@
  		goto fail;
  	}
  
 +	if (settings->ServerHostname != NULL && !haiku_ask_credentials(settings))
 +		goto fail;
++
++	haiku_client_done = CreateEvent(NULL, TRUE, FALSE, NULL);
++	haiku_instance = context->instance;
 +
  	if (!(appThread = CreateThread(NULL, 0, haiku_haiku_app_thread_proc, &appThreadReady, 0, NULL)))
  		WLog_ERR(TAG, "Failed to create app thread");
