@@ -19,6 +19,8 @@
 #include "haiku_window.h"
 #include "haiku_view.h"
 
+#include <math.h>
+
 
 RDPView::RDPView(BRect rect) :
 	BView(rect, "RDPView", B_FOLLOW_ALL, B_WILL_DRAW | B_PULSE_NEEDED | B_FRAME_EVENTS),
@@ -34,6 +36,7 @@ RDPView::RDPView(BRect rect, int width, int height) :
 	buffer_width = width;
 	buffer_height = height;
 	lastButtons = 0;
+	instance = NULL;
 
 	BRect	fbRect = BRect(0, 0, buffer_width - 1, buffer_height - 1);
 	bufferView = new BView(fbRect, "bufferView", B_FOLLOW_ALL_SIDES, 0);
@@ -85,6 +88,34 @@ RDPView::SetInstance(freerdp *inst)
 	title.SetTo(Window()->Title());
 }
 
+bool
+RDPView::Scaled() const
+{
+	return instance != NULL && instance->settings->SmartSizing;
+}
+
+BRect
+RDPView::PictureRect() const
+{
+	if (!Scaled())
+		return BRect(0, 0, buffer_width - 1, buffer_height - 1);
+
+	float width = Bounds().Width() + 1, height = Bounds().Height() + 1;
+	float scale = min_c(width / buffer_width, height / buffer_height);
+	float w = floorf(buffer_width * scale), h = floorf(buffer_height * scale);
+	float left = floorf((width - w) / 2), top = floorf((height - h) / 2);
+	return BRect(left, top, left + w - 1, top + h - 1);
+}
+
+BPoint
+RDPView::ToRemote(BPoint where) const
+{
+	BRect picture = PictureRect();
+	float x = (where.x - picture.left) * buffer_width / (picture.Width() + 1);
+	float y = (where.y - picture.top) * buffer_height / (picture.Height() + 1);
+	return BPoint(max_c(0, min_c(x, buffer_width - 1)), max_c(0, min_c(y, buffer_height - 1)));
+}
+
 void RDPView::MouseMoved(BPoint p, uint32 transit,const BMessage *message)
 {
 	rdpInput* input = instance->input;
@@ -93,7 +124,8 @@ void RDPView::MouseMoved(BPoint p, uint32 transit,const BMessage *message)
 		case B_INSIDE_VIEW:
 		case B_ENTERED_VIEW:
 			{
-				input->MouseEvent(input, PTR_FLAGS_MOVE, p.x, p.y);
+				BPoint at = ToRemote(p);
+				input->MouseEvent(input, PTR_FLAGS_MOVE, at.x, at.y);
 				tickCount = 0;
 				break;
 			}
@@ -138,7 +170,7 @@ void RDPView::MouseDown(BPoint p)
 	}
 
 	if (flags != 0)
-		input->MouseEvent(input, flags, p.x, p.y);
+		input->MouseEvent(input, flags, ToRemote(p).x, ToRemote(p).y);
 
 	lastPos = p;
 	lastButtons = buttons;
@@ -159,7 +191,7 @@ void RDPView::MouseUp(BPoint p)
 			flags |= PTR_FLAGS_BUTTON2;
 
 	if (flags != 0)
-		input->MouseEvent(input, flags, p.x, p.y);
+		input->MouseEvent(input, flags, ToRemote(p).x, ToRemote(p).y);
 
 	lastPos = p;
 	lastButtons = buttons;
@@ -171,7 +203,22 @@ RDPView::Draw(BRect r)
 	uint32 dx = Bounds().Width() / 3;
 	uint32 h = showBar ? 20 : 2;
 
-	DrawBitmap(bufferBitmap, r, r);
+	if (Scaled()) {
+		BRect picture = PictureRect(), bounds = Bounds();
+		SetDrawingMode(B_OP_COPY);
+		SetHighColor(0, 0, 0);
+		// the bars beside a picture of another shape than the window
+		if (picture.left > bounds.left) {
+			FillRect(BRect(bounds.left, bounds.top, picture.left - 1, bounds.bottom));
+			FillRect(BRect(picture.right + 1, bounds.top, bounds.right, bounds.bottom));
+		}
+		if (picture.top > bounds.top) {
+			FillRect(BRect(bounds.left, bounds.top, bounds.right, picture.top - 1));
+			FillRect(BRect(bounds.left, picture.bottom + 1, bounds.right, bounds.bottom));
+		}
+		DrawBitmap(bufferBitmap, bufferBitmap->Bounds(), picture, B_FILTER_BITMAP_BILINEAR);
+	} else
+		DrawBitmap(bufferBitmap, r, r);
 
 	if (showBar)
 	{
@@ -203,7 +250,10 @@ RDPView::Paint()
   {
  	 bufferView->LockLooper();
  	 SetDrawingMode(B_OP_COPY);
-	 DrawBitmap(bufferBitmap);
+	 if (Scaled())
+		 DrawBitmap(bufferBitmap, bufferBitmap->Bounds(), PictureRect(), B_FILTER_BITMAP_BILINEAR);
+	 else
+		 DrawBitmap(bufferBitmap);
 	 bufferView->UnlockLooper();
 	 UnlockLooper();
 	}

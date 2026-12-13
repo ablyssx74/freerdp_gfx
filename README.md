@@ -16,6 +16,11 @@ In Terminal:
 It asks for the password. `/f` is full screen; to close it, rest the pointer at the top middle of the screen until a yellow
 bar appears. Leave `/f` out for a window, and set its size with `/size:1280x720`.
 
+**A window you can resize:** add `/smart-sizing` and leave out `/f`. The picture is stretched or shrunk to the window, keeping
+its shape, and the pointer is adjusted to match. `/smart-sizing:1280x720` sets the window's first size.
+
+    freerdp_gfx /u:NAME /v:ADDRESS /gfx:AVC420 /smart-sizing
+
 The command takes `freerdp`'s options.
 
 ## Install

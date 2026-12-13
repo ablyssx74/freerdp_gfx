@@ -109,7 +109,7 @@ RDPWindow::MessageReceived(BMessage *message)
 		case B_MOUSE_WHEEL_CHANGED:
 			{
 				rdpInput* input = instance->input;
-		 		BPoint pos = view->GetLastMousePos();
+		 		BPoint pos = view->ToRemote(view->GetLastMousePos());
 
 			 	float shift=0;
 				UINT16 flags;

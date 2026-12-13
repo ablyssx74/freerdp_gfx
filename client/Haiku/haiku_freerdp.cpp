@@ -135,6 +135,22 @@ static BOOL haiku_end_paint(rdpContext* context)
 	return TRUE;
 }
 
+// The window's size for a scaled picture: what /smart-sizing:WxH asks for, or else the server's shape within four fifths of
+// this screen.
+static void haiku_size_scaled_window(RDPWindow* window, rdpSettings* settings, int width, int height)
+{
+	float w = settings->SmartSizingWidth, h = settings->SmartSizingHeight;
+	if (w <= 0 || h <= 0) {
+		BScreen screen;
+		float scale = min_c((screen.Frame().Width() + 1) * 0.8f / width, (screen.Frame().Height() + 1) * 0.8f / height);
+		if (scale > 1)
+			scale = 1;
+		w = width * scale;
+		h = height * scale;
+	}
+	window->ResizeTo((int)w - 1, (int)h - 1);
+}
+
 // The server's screen has another size than was asked for (the graphics pipeline reports it): the picture and the window follow.
 static BOOL haiku_desktop_resize(rdpContext* context)
 {
@@ -149,7 +165,11 @@ static BOOL haiku_desktop_resize(rdpContext* context)
 	if (done)
 	{
 		h_context->window->view->SetBufferSize(width, height);
-		h_context->window->ResizeTo(width - 1, height - 1);
+		if (!context->settings->SmartSizing)
+			h_context->window->ResizeTo(width - 1, height - 1);
+		else if (!context->settings->Fullscreen)
+			haiku_size_scaled_window(h_context->window, context->settings, width, height);
+		h_context->window->view->Invalidate();
 	}
 	h_context->window->Unlock();
 	return done;
@@ -244,6 +264,17 @@ static BOOL haiku_post_connect(freerdp* instance)
 			snprintf(wndTitle, 255, "FreeRDP: %S:%u", settings->ServerHostname, settings->ServerPort);
 
 		h_context->window = new RDPWindow(rect, wndTitle, instance);
+		if (settings->SmartSizing)
+		{
+			RDPView* view = h_context->window->view;
+			view->SetFlags(view->Flags() | B_FULL_UPDATE_ON_RESIZE);
+			view->SetViewColor(B_TRANSPARENT_COLOR);
+			if (!settings->Fullscreen)
+			{
+				h_context->window->SetFlags(h_context->window->Flags() & ~(B_NOT_RESIZABLE | B_NOT_ZOOMABLE));
+				haiku_size_scaled_window(h_context->window, settings, gdi->width, gdi->height);
+			}
+		}
 		h_context->window->Show();
 	}
 	return TRUE;

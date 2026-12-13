@@ -47,6 +47,10 @@ class RDPView : public BView
 		uint32	*GetBuffer();
 		uint32	GetBufferSize();
 		BPoint	GetLastMousePos() { return lastPos; };
+		// With /smart-sizing the picture is stretched to the view, keeping its shape.
+		bool	Scaled() const;
+		BRect	PictureRect() const;
+		BPoint	ToRemote(BPoint where) const;	// a point of the view as one of the server's screen
 
 		int		Width() { return buffer_width; };
 		int		Height() { return buffer_height; };
