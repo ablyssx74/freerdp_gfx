@@ -1,0 +1,101 @@
+diff --color -u ../Haiku.orig/haiku_freerdp.cpp ./haiku_freerdp.cpp
+--- a/client/Haiku/haiku_freerdp.cpp	2026-12-13 10:26:09.372709905 -0500
++++ b/client/Haiku/haiku_freerdp.cpp	2026-12-13 10:26:09.388185481 -0500
+@@ -38,6 +38,10 @@
+ #include <View.h>
+ #include <Rect.h>
+ 
++#include <freerdp/gdi/gfx.h>
++#include <freerdp/channels/rdpgfx.h>
++#include <freerdp/client/rdpgfx.h>
++
+ #define TAG CLIENT_TAG("haiku")
+ 
+ static void haiku_OnChannelConnectedEventHandler(void* context, ChannelConnectedEventArgs* e)
+@@ -55,6 +59,9 @@
+ 
+ 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
+ 		haiku_cliprdr_init(hfc, (CliprdrClientContext*)e->pInterface);
++	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
++		// the graphics pipeline is drawn into the same picture as everything else
++		gdi_graphics_pipeline_init(((rdpContext*)context)->gdi, (RdpgfxClientContext*)e->pInterface);
+ }
+ 
+ static void haiku_OnChannelDisconnectedEventHandler(void* context,
+@@ -73,6 +80,8 @@
+ 
+ 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
+ 		haiku_cliprdr_uninit(hfc, (CliprdrClientContext*)e->pInterface);
++	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
++		gdi_graphics_pipeline_uninit(((rdpContext*)context)->gdi, (RdpgfxClientContext*)e->pInterface);
+ }
+ 
+ static int haiku_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
+@@ -126,6 +135,26 @@
+ 	return TRUE;
+ }
+ 
++// The server's screen has another size than was asked for (the graphics pipeline reports it): the picture and the window follow.
++static BOOL haiku_desktop_resize(rdpContext* context)
++{
++	HaikuContext* h_context = (HaikuContext*)context;
++	int width = context->settings->DesktopWidth;
++	int height = context->settings->DesktopHeight;
++
++	if (h_context->window == NULL || !h_context->window->Lock())
++		return gdi_resize(context->gdi, width, height);
++
++	BOOL done = gdi_resize(context->gdi, width, height);
++	if (done)
++	{
++		h_context->window->view->SetBufferSize(width, height);
++		h_context->window->ResizeTo(width - 1, height - 1);
++	}
++	h_context->window->Unlock();
++	return done;
++}
++
+ static BOOL haiku_pre_connect(freerdp* instance)
+ {
+ 	int rc;
+@@ -196,6 +225,7 @@
+ 
+ 	instance->update->BeginPaint = haiku_begin_paint;
+ 	instance->update->EndPaint = haiku_end_paint;
++	instance->update->DesktopResize = haiku_desktop_resize;
+ 
+ 	if (h_context->window == NULL)
+ 	{
+diff --color -u ../Haiku.orig/haiku_view.cpp ./haiku_view.cpp
+--- a/client/Haiku/haiku_view.cpp	2026-12-13 10:26:09.372758000 -0500
++++ b/client/Haiku/haiku_view.cpp	2026-12-13 10:26:09.388289030 -0500
+@@ -209,6 +209,18 @@
+ 	}
+ }
+ 
++void
++RDPView::SetBufferSize(int width, int height)
++{
++	delete bufferBitmap;    // (the view in it goes with it)
++	buffer_width = width;
++	buffer_height = height;
++	BRect fbRect = BRect(0, 0, width - 1, height - 1);
++	bufferView = new BView(fbRect, "bufferView", B_FOLLOW_ALL_SIDES, 0);
++	bufferBitmap = new BBitmap(fbRect, B_RGB32, true);
++	bufferBitmap->AddChild(bufferView);
++}
++
+ uint32 *
+ RDPView::GetBuffer()
+ {
+diff --color -u ../Haiku.orig/haiku_view.h ./haiku_view.h
+--- a/client/Haiku/haiku_view.h	2026-12-13 10:26:09.372774366 -0500
++++ b/client/Haiku/haiku_view.h	2026-12-13 10:26:09.388237486 -0500
+@@ -42,6 +42,7 @@
+ 		~RDPView() { };
+ 
+ 		void 	Paint();
++		void 	SetBufferSize(int width, int height);
+ 		void 	SetInstance(freerdp *instance);
+ 		uint32	*GetBuffer();
+ 		uint32	GetBufferSize();
