@@ -91,7 +91,7 @@ RDPView::SetInstance(freerdp *inst)
 bool
 RDPView::Scaled() const
 {
-	return instance != NULL && instance->settings->SmartSizing;
+	return instance != NULL && freerdp_settings_get_bool(instance->context->settings, FreeRDP_SmartSizing);
 }
 
 BRect
@@ -118,14 +118,14 @@ RDPView::ToRemote(BPoint where) const
 
 void RDPView::MouseMoved(BPoint p, uint32 transit,const BMessage *message)
 {
-	rdpInput* input = instance->input;
+	rdpInput* input = instance->context->input;
 	switch (transit)
 	{
 		case B_INSIDE_VIEW:
 		case B_ENTERED_VIEW:
 			{
 				BPoint at = ToRemote(p);
-				input->MouseEvent(input, PTR_FLAGS_MOVE, at.x, at.y);
+				freerdp_input_send_mouse_event(input, PTR_FLAGS_MOVE, at.x, at.y);
 				tickCount = 0;
 				break;
 			}
@@ -139,7 +139,7 @@ void RDPView::MouseMoved(BPoint p, uint32 transit,const BMessage *message)
 
 void RDPView::MouseDown(BPoint p)
 {
-	rdpInput* input = instance->input;
+	rdpInput* input = instance->context->input;
 
 	uint32 dx = Bounds().Width() / 3;
 	uint32 h = showBar ? 20 : 2;
@@ -160,7 +160,7 @@ void RDPView::MouseDown(BPoint p)
 		BRect closeButtonRect(dx + 3, 3, dx + h - 3, h - 3);
 		if (closeButtonRect.Contains(p))
 		{
-			freerdp_abort_connect(instance);
+			freerdp_abort_connect_context(instance->context);
 		}
 		else if (clicks == 2)
 		{
@@ -170,7 +170,7 @@ void RDPView::MouseDown(BPoint p)
 	}
 
 	if (flags != 0)
-		input->MouseEvent(input, flags, ToRemote(p).x, ToRemote(p).y);
+		freerdp_input_send_mouse_event(input, flags, ToRemote(p).x, ToRemote(p).y);
 
 	lastPos = p;
 	lastButtons = buttons;
@@ -178,7 +178,7 @@ void RDPView::MouseDown(BPoint p)
 
 void RDPView::MouseUp(BPoint p)
 {
-	rdpInput* input = instance->input;
+	rdpInput* input = instance->context->input;
 
 	uint32 buttons = Window()->CurrentMessage()->FindInt32("buttons");
 	int flags = 0;
@@ -191,7 +191,7 @@ void RDPView::MouseUp(BPoint p)
 			flags |= PTR_FLAGS_BUTTON2;
 
 	if (flags != 0)
-		input->MouseEvent(input, flags, ToRemote(p).x, ToRemote(p).y);
+		freerdp_input_send_mouse_event(input, flags, ToRemote(p).x, ToRemote(p).y);
 
 	lastPos = p;
 	lastButtons = buttons;
@@ -269,6 +269,25 @@ RDPView::SetBufferSize(int width, int height)
 	bufferView = new BView(fbRect, "bufferView", B_FOLLOW_ALL_SIDES, 0);
 	bufferBitmap = new BBitmap(fbRect, B_RGB32, true);
 	bufferBitmap->AddChild(bufferView);
+}
+
+// Copies a rectangle of FreeRDP's picture, four bytes a pixel like the bitmap.
+void
+RDPView::CopyIn(const uint8* source, uint32 stride, int x, int y, int w, int h)
+{
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (w > buffer_width - x)
+		w = buffer_width - x;
+	if (h > buffer_height - y)
+		h = buffer_height - y;
+	if (w <= 0 || h <= 0)
+		return;
+
+	uint8* bits = (uint8*)bufferBitmap->Bits();
+	int32 row = bufferBitmap->BytesPerRow();
+	for (int i = y; i < y + h; i++)
+		memcpy(bits + i * row + x * 4, source + i * stride + x * 4, w * 4);
 }
 
 uint32 *

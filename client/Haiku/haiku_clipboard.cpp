@@ -16,418 +16,198 @@
  * limitations under the License.
  */
 
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
-
 #include "haiku_freerdp.h"
 #include "haiku_clipboard.h"
 
 #include <Clipboard.h>
+#include <String.h>
 
-UINT haiku_cliprdr_send_client_format_list(CliprdrClientContext* cliprdr)
+// Plain text only, in both directions.
+
+// The host clipboard's text. The caller holds the clipboard's lock.
+static bool haiku_clipboard_text(BString& text)
 {
-	UINT rc = ERROR_INTERNAL_ERROR;
-	UINT32 index;
-	UINT32 formatId;
-	UINT32 numFormats;
-	UINT32* pFormatIds;
-	const char* formatName;
-	CLIPRDR_FORMAT* formats;
-	CLIPRDR_FORMAT_LIST formatList;
+	BMessage* clip = be_clipboard->Data();
+	const void* data = NULL;
+	ssize_t size = 0;
 
-	if (!cliprdr)
-		return ERROR_INVALID_PARAMETER;
-
-	HaikuContext* hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc || !hfc->cliprdr)
-		return ERROR_INVALID_PARAMETER;
-
-	ZeroMemory(&formatList, sizeof(CLIPRDR_FORMAT_LIST));
-	pFormatIds = NULL;
-	numFormats = ClipboardGetFormatIds(hfc->clipboard, &pFormatIds);
-	formats = (CLIPRDR_FORMAT*)calloc(numFormats, sizeof(CLIPRDR_FORMAT));
-
-	if (!formats)
-		goto fail;
-
-	for (index = 0; index < numFormats; index++)
-	{
-		formatId = pFormatIds[index];
-		formatName = ClipboardGetFormatName(hfc->clipboard, formatId);
-		formats[index].formatId = formatId;
-		formats[index].formatName = NULL;
-
-		if ((formatId > CF_MAX) && formatName)
-		{
-			formats[index].formatName = _strdup(formatName);
-
-			if (!formats[index].formatName)
-				goto fail;
-		}
-	}
-
-	formatList.msgFlags = CB_RESPONSE_OK;
-	formatList.numFormats = numFormats;
-	formatList.formats = formats;
-	formatList.msgType = CB_FORMAT_LIST;
-
-	if (!hfc->cliprdr->ClientFormatList)
-		goto fail;
-
-	rc = hfc->cliprdr->ClientFormatList(hfc->cliprdr, &formatList);
-
-fail:
-	free(pFormatIds);
-	free(formats);
-
-	return rc;
+	if (clip == NULL || clip->FindData("text/plain", B_MIME_TYPE, &data, &size) != B_OK || size <= 0)
+		return false;
+	text.SetTo((const char*)data, size);
+	return text.Length() > 0;
 }
 
-static UINT haiku_cliprdr_send_client_format_data_request(CliprdrClientContext* cliprdr,
-                                                            UINT32 formatId)
+static UINT haiku_cliprdr_send_format_list(CliprdrClientContext* cliprdr, bool hasText)
 {
-	UINT rc = ERROR_INVALID_PARAMETER;
-	CLIPRDR_FORMAT_DATA_REQUEST formatDataRequest;
-	HaikuContext* hfc;
+	CLIPRDR_FORMAT format = {};
+	CLIPRDR_FORMAT_LIST list = {};
 
-	if (!cliprdr)
-		goto fail;
-
-	hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc || !hfc->clipboardRequestEvent || !cliprdr->ClientFormatDataRequest)
-		goto fail;
-
-	ZeroMemory(&formatDataRequest, sizeof(CLIPRDR_FORMAT_DATA_REQUEST));
-	formatDataRequest.msgType = CB_FORMAT_DATA_REQUEST;
-	formatDataRequest.msgFlags = 0;
-	formatDataRequest.requestedFormatId = formatId;
-	hfc->requestedFormatId = formatId;
-	ResetEvent(hfc->clipboardRequestEvent);
-	rc = cliprdr->ClientFormatDataRequest(cliprdr, &formatDataRequest);
-
-fail:
-	return rc;
+	format.formatId = CF_UNICODETEXT;
+	list.common.msgType = CB_FORMAT_LIST;
+	list.numFormats = hasText ? 1 : 0;
+	list.formats = &format;
+	return cliprdr->ClientFormatList(cliprdr, &list);
 }
 
-static UINT haiku_cliprdr_send_client_capabilities(CliprdrClientContext* cliprdr)
+void haiku_cliprdr_changed(HaikuContext* hfc)
 {
-	CLIPRDR_CAPABILITIES capabilities;
-	CLIPRDR_GENERAL_CAPABILITY_SET generalCapabilitySet;
+	CliprdrClientContext* cliprdr = hfc->cliprdr;
+	BString text;
 
-	if (!cliprdr || !cliprdr->ClientCapabilities)
-		return ERROR_INVALID_PARAMETER;
+	if (cliprdr == NULL || !be_clipboard->Lock())
+		return;
+	bool hasText = haiku_clipboard_text(text);
+	bool fromServer = hasText && hfc->clipboardFromServer != NULL && text == hfc->clipboardFromServer;
+	be_clipboard->Unlock();
 
+	if (!fromServer)
+		haiku_cliprdr_send_format_list(cliprdr, hasText);
+}
+
+static UINT haiku_cliprdr_monitor_ready(CliprdrClientContext* cliprdr, const CLIPRDR_MONITOR_READY* monitorReady)
+{
+	CLIPRDR_CAPABILITIES capabilities = {};
+	CLIPRDR_GENERAL_CAPABILITY_SET general = {};
+
+	general.capabilitySetType = CB_CAPSTYPE_GENERAL;
+	general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
+	general.version = CB_CAPS_VERSION_2;
+	general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
 	capabilities.cCapabilitiesSets = 1;
-	capabilities.capabilitySets = (CLIPRDR_CAPABILITY_SET*)&(generalCapabilitySet);
-	generalCapabilitySet.capabilitySetType = CB_CAPSTYPE_GENERAL;
-	generalCapabilitySet.capabilitySetLength = 12;
-	generalCapabilitySet.version = CB_CAPS_VERSION_2;
-	generalCapabilitySet.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+	capabilities.capabilitySets = (CLIPRDR_CAPABILITY_SET*)&general;
 
-	return cliprdr->ClientCapabilities(cliprdr, &capabilities);
-}
-
-static UINT haiku_cliprdr_monitor_ready(CliprdrClientContext* cliprdr,
-                                          const CLIPRDR_MONITOR_READY* monitorReady)
-{
-	UINT rc;
-
-	HaikuContext* hfc;
-
-	if (!cliprdr || !monitorReady)
-		return ERROR_INVALID_PARAMETER;
-
-	hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc)
-		return ERROR_INVALID_PARAMETER;
-
-	if ((rc = haiku_cliprdr_send_client_capabilities(cliprdr)) != CHANNEL_RC_OK)
+	UINT rc = cliprdr->ClientCapabilities(cliprdr, &capabilities);
+	if (rc != CHANNEL_RC_OK)
 		return rc;
 
-	if ((rc = haiku_cliprdr_send_client_format_list(cliprdr)) != CHANNEL_RC_OK)
+	BString text;
+	bool hasText = false;
+	if (be_clipboard->Lock()) {
+		hasText = haiku_clipboard_text(text);
+		be_clipboard->Unlock();
+	}
+	return haiku_cliprdr_send_format_list(cliprdr, hasText);
+}
+
+static UINT haiku_cliprdr_server_format_list(CliprdrClientContext* cliprdr, const CLIPRDR_FORMAT_LIST* formatList)
+{
+	HaikuContext* hfc = (HaikuContext*)cliprdr->custom;
+	CLIPRDR_FORMAT_LIST_RESPONSE response = {};
+
+	response.common.msgType = CB_FORMAT_LIST_RESPONSE;
+	response.common.msgFlags = CB_RESPONSE_OK;
+	UINT rc = cliprdr->ClientFormatListResponse(cliprdr, &response);
+	if (rc != CHANNEL_RC_OK)
 		return rc;
 
-	hfc->clipboardSync = TRUE;
-
-	return CHANNEL_RC_OK;
-}
-
-static UINT haiku_cliprdr_server_capabilities(CliprdrClientContext* cliprdr,
-                                                const CLIPRDR_CAPABILITIES* capabilities)
-{
-	UINT32 index;
-	CLIPRDR_CAPABILITY_SET* capabilitySet;
-
-	HaikuContext* hfc;
-
-	if (!cliprdr || !capabilities)
-		return ERROR_INVALID_PARAMETER;
-
-	hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc)
-		return ERROR_INVALID_PARAMETER;
-
-	for (index = 0; index < capabilities->cCapabilitiesSets; index++)
-	{
-		capabilitySet = &(capabilities->capabilitySets[index]);
-
-		if ((capabilitySet->capabilitySetType == CB_CAPSTYPE_GENERAL) &&
-		    (capabilitySet->capabilitySetLength >= CB_CAPSTYPE_GENERAL_LEN))
-		{
-			CLIPRDR_GENERAL_CAPABILITY_SET* generalCapabilitySet =
-			    (CLIPRDR_GENERAL_CAPABILITY_SET*)capabilitySet;
-			hfc->clipboardCapabilities = generalCapabilitySet->generalFlags;
-			break;
-		}
+	if (be_clipboard->Lock()) {
+		free(hfc->clipboardFromServer);
+		hfc->clipboardFromServer = NULL;
+		be_clipboard->Unlock();
 	}
 
-	return CHANNEL_RC_OK;
-}
-
-static UINT haiku_cliprdr_server_format_list(CliprdrClientContext* cliprdr,
-                                               const CLIPRDR_FORMAT_LIST* formatList)
-{
-	UINT rc;
-	UINT32 index;
-	CLIPRDR_FORMAT* format;
-	HaikuContext* hfc;
-
-	if (!cliprdr || !formatList)
-		return ERROR_INVALID_PARAMETER;
-
-	hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc)
-		return ERROR_INVALID_PARAMETER;
-
-	if (hfc->serverFormats)
-	{
-		for (index = 0; index < hfc->numServerFormats; index++)
-			free(hfc->serverFormats[index].formatName);
-
-		free(hfc->serverFormats);
-		hfc->serverFormats = NULL;
-		hfc->numServerFormats = 0;
+	UINT32 wanted = 0;
+	for (UINT32 i = 0; i < formatList->numFormats; i++) {
+		UINT32 id = formatList->formats[i].formatId;
+		if (id == CF_UNICODETEXT || (id == CF_TEXT && wanted == 0))
+			wanted = id;
 	}
-
-	if (formatList->numFormats < 1)
+	if (wanted == 0)
 		return CHANNEL_RC_OK;
 
-	hfc->numServerFormats = formatList->numFormats;
-	hfc->serverFormats = (CLIPRDR_FORMAT*)calloc(hfc->numServerFormats, sizeof(CLIPRDR_FORMAT));
+	CLIPRDR_FORMAT_DATA_REQUEST request = {};
+	request.common.msgType = CB_FORMAT_DATA_REQUEST;
+	request.requestedFormatId = wanted;
+	hfc->requestedFormatId = wanted;
+	return cliprdr->ClientFormatDataRequest(cliprdr, &request);
+}
 
-	if (!hfc->serverFormats)
-		return CHANNEL_RC_NO_MEMORY;
+static UINT haiku_cliprdr_server_format_data_request(CliprdrClientContext* cliprdr,
+	const CLIPRDR_FORMAT_DATA_REQUEST* request)
+{
+	CLIPRDR_FORMAT_DATA_RESPONSE response = {};
+	BString text;
+	WCHAR* wide = NULL;
 
-	for (index = 0; index < hfc->numServerFormats; index++)
-	{
-		hfc->serverFormats[index].formatId = formatList->formats[index].formatId;
-		hfc->serverFormats[index].formatName = NULL;
+	if (be_clipboard->Lock()) {
+		haiku_clipboard_text(text);
+		be_clipboard->Unlock();
+	}
+	// Windows ends lines with a return and a line feed
+	text.ReplaceAll("\r\n", "\n");
+	text.ReplaceAll("\n", "\r\n");
 
-		if (formatList->formats[index].formatName)
-		{
-			hfc->serverFormats[index].formatName = _strdup(formatList->formats[index].formatName);
-
-			if (!hfc->serverFormats[index].formatName)
-				return CHANNEL_RC_NO_MEMORY;
+	response.common.msgType = CB_FORMAT_DATA_RESPONSE;
+	response.common.msgFlags = CB_RESPONSE_FAIL;
+	if (request->requestedFormatId == CF_UNICODETEXT) {
+		size_t length = 0;
+		wide = ConvertUtf8ToWCharAlloc(text.String(), &length);
+		if (wide != NULL) {
+			response.common.msgFlags = CB_RESPONSE_OK;
+			response.common.dataLen = (length + 1) * sizeof(WCHAR);
+			response.requestedFormatData = (const BYTE*)wide;
 		}
+	} else if (request->requestedFormatId == CF_TEXT) {
+		response.common.msgFlags = CB_RESPONSE_OK;
+		response.common.dataLen = text.Length() + 1;
+		response.requestedFormatData = (const BYTE*)text.String();
 	}
 
-	for (index = 0; index < hfc->numServerFormats; index++)
-	{
-		format = &(hfc->serverFormats[index]);
-
-		if (format->formatId == CF_UNICODETEXT)
-		{
-			if ((rc = haiku_cliprdr_send_client_format_data_request(cliprdr, CF_UNICODETEXT)) != CHANNEL_RC_OK)
-				return rc;
-			break;
-		}
-		else if (format->formatId == CF_TEXT)
-		{
-			if ((rc = haiku_cliprdr_send_client_format_data_request(cliprdr, CF_TEXT)) != CHANNEL_RC_OK)
-				return rc;
-			break;
-		}
-	}
-
-	return CHANNEL_RC_OK;
-}
-
-static UINT
-haiku_cliprdr_server_format_list_response(CliprdrClientContext* cliprdr,
-                                            const CLIPRDR_FORMAT_LIST_RESPONSE* formatListResponse)
-{
-	return CHANNEL_RC_OK;
-}
-
-static UINT
-haiku_cliprdr_server_lock_clipboard_data(CliprdrClientContext* cliprdr,
-                                           const CLIPRDR_LOCK_CLIPBOARD_DATA* lockClipboardData)
-{
-	return CHANNEL_RC_OK;
-}
-
-static UINT haiku_cliprdr_server_unlock_clipboard_data(
-    CliprdrClientContext* cliprdr, const CLIPRDR_UNLOCK_CLIPBOARD_DATA* unlockClipboardData)
-{
-	return CHANNEL_RC_OK;
-}
-
-static UINT
-haiku_cliprdr_server_format_data_request(CliprdrClientContext* cliprdr,
-                                           const CLIPRDR_FORMAT_DATA_REQUEST* formatDataRequest)
-{
-	UINT rc;
-	BYTE* data;
-	UINT32 size;
-	UINT32 formatId;
-	CLIPRDR_FORMAT_DATA_RESPONSE response;
-	HaikuContext* hfc;
-
-	if (!cliprdr || !formatDataRequest || !cliprdr->ClientFormatDataResponse)
-		return ERROR_INVALID_PARAMETER;
-
-	hfc = (HaikuContext*)cliprdr->custom;
-
-	if (!hfc)
-		return ERROR_INVALID_PARAMETER;
-
-	ZeroMemory(&response, sizeof(CLIPRDR_FORMAT_DATA_RESPONSE));
-	formatId = formatDataRequest->requestedFormatId;
-	data = (BYTE*)ClipboardGetData(hfc->clipboard, formatId, &size);
-	response.msgFlags = CB_RESPONSE_OK;
-	response.dataLen = size;
-	response.requestedFormatData = data;
-
-	if (!data)
-	{
-		response.msgFlags = CB_RESPONSE_FAIL;
-		response.dataLen = 0;
-		response.requestedFormatData = NULL;
-	}
-
-	rc = cliprdr->ClientFormatDataResponse(cliprdr, &response);
-	free(data);
+	UINT rc = cliprdr->ClientFormatDataResponse(cliprdr, &response);
+	free(wide);
 	return rc;
 }
 
-static UINT
-haiku_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
-                                            const CLIPRDR_FORMAT_DATA_RESPONSE* formatDataResponse)
+static UINT haiku_cliprdr_server_format_data_response(CliprdrClientContext* cliprdr,
+	const CLIPRDR_FORMAT_DATA_RESPONSE* response)
 {
-	char* data;
-	UINT32 size;
-	UINT32 index;
-	UINT32 formatId;
-	CLIPRDR_FORMAT* format = NULL;
-	HaikuContext* hfc;
-	freerdp* instance;
+	HaikuContext* hfc = (HaikuContext*)cliprdr->custom;
+	const char* data = (const char*)response->requestedFormatData;
+	UINT32 size = response->common.dataLen;
+	BString text;
 
-	if (!cliprdr || !formatDataResponse)
-		return ERROR_INVALID_PARAMETER;
+	if (!(response->common.msgFlags & CB_RESPONSE_OK) || data == NULL || size == 0)
+		return CHANNEL_RC_OK;
 
-	hfc = (HaikuContext*)cliprdr->custom;
+	if (hfc->requestedFormatId == CF_UNICODETEXT) {
+		char* utf8 = ConvertWCharNToUtf8Alloc((const WCHAR*)data, size / sizeof(WCHAR), NULL);
+		if (utf8 == NULL)
+			return CHANNEL_RC_OK;
+		text = utf8;
+		free(utf8);
+	} else
+		text.SetTo(data, strnlen(data, size));
+	text.ReplaceAll("\r\n", "\n");
 
-	if (!hfc)
-		return ERROR_INVALID_PARAMETER;
+	if (text.Length() == 0 || !be_clipboard->Lock())
+		return CHANNEL_RC_OK;
 
-	instance = ((rdpContext*)hfc)->instance;
-
-	if (!instance)
-		return ERROR_INVALID_PARAMETER;
-
-	for (index = 0; index < hfc->numServerFormats; index++)
-	{
-		if (hfc->requestedFormatId == hfc->serverFormats[index].formatId)
-			format = &(hfc->serverFormats[index]);
+	free(hfc->clipboardFromServer);
+	hfc->clipboardFromServer = _strdup(text.String());
+	be_clipboard->Clear();
+	BMessage* clip = be_clipboard->Data();
+	if (clip != NULL) {
+		clip->AddData("text/plain", B_MIME_TYPE, text.String(), text.Length());
+		be_clipboard->Commit();
 	}
-
-	if (!format)
-	{
-		SetEvent(hfc->clipboardRequestEvent);
-		return ERROR_INTERNAL_ERROR;
-	}
-
-	if (format->formatName)
-		formatId = ClipboardRegisterFormat(hfc->clipboard, format->formatName);
-	else
-		formatId = format->formatId;
-
-	size = formatDataResponse->dataLen;
-
-	if (!ClipboardSetData(hfc->clipboard, formatId, formatDataResponse->requestedFormatData, size))
-		return ERROR_INTERNAL_ERROR;
-
-	SetEvent(hfc->clipboardRequestEvent);
-
-	if ((formatId == CF_TEXT) || (formatId == CF_UNICODETEXT))
-	{
-		formatId = ClipboardRegisterFormat(hfc->clipboard, "UTF8_STRING");
-		data = (char*)ClipboardGetData(hfc->clipboard, formatId, &size);
-
-		BMessage *clip = NULL;
-		if(be_clipboard->Lock() && size != 0)
-		{
-			be_clipboard->Clear();
-			if((clip = be_clipboard->Data()))
-			{
-				clip->AddData("text/plain", B_MIME_TYPE, data, size + 1);
-				be_clipboard->Commit();
-			}
-			be_clipboard->Unlock();
-		}
-	}
-
+	be_clipboard->Unlock();
 	return CHANNEL_RC_OK;
 }
 
-static UINT haiku_cliprdr_server_file_contents_request(
-    CliprdrClientContext* cliprdr, const CLIPRDR_FILE_CONTENTS_REQUEST* fileContentsRequest)
+void haiku_cliprdr_init(HaikuContext* hfc, CliprdrClientContext* cliprdr)
 {
-	return CHANNEL_RC_OK;
-}
-
-static UINT haiku_cliprdr_server_file_contents_response(
-    CliprdrClientContext* cliprdr, const CLIPRDR_FILE_CONTENTS_RESPONSE* fileContentsResponse)
-{
-	return CHANNEL_RC_OK;
-}
-
-BOOL haiku_cliprdr_init(HaikuContext* hfc, CliprdrClientContext* cliprdr)
-{
-	cliprdr->custom = (void *)hfc;
-	hfc->cliprdr = cliprdr;
-
-	hfc->clipboard = ClipboardCreate();
-	hfc->clipboardRequestEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-
+	cliprdr->custom = (void*)hfc;
 	cliprdr->MonitorReady = haiku_cliprdr_monitor_ready;
-	cliprdr->ServerCapabilities = haiku_cliprdr_server_capabilities;
 	cliprdr->ServerFormatList = haiku_cliprdr_server_format_list;
-	cliprdr->ServerFormatListResponse = haiku_cliprdr_server_format_list_response;
-	cliprdr->ServerLockClipboardData = haiku_cliprdr_server_lock_clipboard_data;
-	cliprdr->ServerUnlockClipboardData = haiku_cliprdr_server_unlock_clipboard_data;
 	cliprdr->ServerFormatDataRequest = haiku_cliprdr_server_format_data_request;
 	cliprdr->ServerFormatDataResponse = haiku_cliprdr_server_format_data_response;
-	cliprdr->ServerFileContentsRequest = haiku_cliprdr_server_file_contents_request;
-	cliprdr->ServerFileContentsResponse = haiku_cliprdr_server_file_contents_response;
-
-	return TRUE;
+	hfc->cliprdr = cliprdr;
 }
 
-BOOL haiku_cliprdr_uninit(HaikuContext* hfc, CliprdrClientContext* cliprdr)
+void haiku_cliprdr_uninit(HaikuContext* hfc, CliprdrClientContext* cliprdr)
 {
-	cliprdr->custom = NULL;
 	hfc->cliprdr = NULL;
-
-	ClipboardDestroy(hfc->clipboard);
-	CloseHandle(hfc->clipboardRequestEvent);
-
-	return TRUE;
+	cliprdr->custom = NULL;
+	free(hfc->clipboardFromServer);
+	hfc->clipboardFromServer = NULL;
 }

@@ -38,6 +38,21 @@ releases.
     pkgman install freerdp_devel
     make package
 
+## Vitruvian
+
+The `vitruvian` branch is the same window for [Vitruvian](https://github.com/VitruvianOS/Vitruvian) (V\OS), moved to
+FreeRDP 3 (the system's, from Debian). It is used the same way:
+
+    freerdp_gfx /u:NAME /v:ADDRESS /gfx:AVC420 /smart-sizing
+
+The clipboard carries plain text both ways. Install it with Ablyss Package Manager, or take the `.deb` from the releases;
+it installs only on the `vos` version named there.
+
+To build:
+
+    sudo apt install g++ make pkg-config freerdp3-dev libwinpr3-dev
+    make -f Makefile.vitruvian deb
+
 ## The change
 
 [patches/graphics-pipeline.diff](patches/graphics-pipeline.diff) is the change against the HaikuPorts source.

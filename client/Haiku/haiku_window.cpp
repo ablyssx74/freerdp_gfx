@@ -22,6 +22,7 @@
 #include <Application.h>
 #include <Window.h>
 #include <Clipboard.h>
+#include <iterator>
 
 static const uint32 haiku_scan_codes[] = {
 VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5,
@@ -45,6 +46,13 @@ VK_LCONTROL,VK_LMENU,VK_SPACE,VK_RMENU,VK_RCONTROL,VK_LEFT|KBDEXT,VK_DOWN|KBDEXT
 VK_LWIN|KBDEXT,VK_RWIN|KBDEXT,127,0
 };
 
+
+static uint32 haiku_key_code(int32 key)
+{
+	if (key < 1 || key > (int32)std::size(haiku_scan_codes))
+		return 0;
+	return haiku_scan_codes[key - 1];
+}
 
 RDPWindow::RDPWindow(BRect frame, const char* title, freerdp *inst)
 	: BWindow(BRect(frame.left, frame.top, frame.right - 1, frame.bottom - 1), title,
@@ -93,42 +101,40 @@ RDPWindow::MessageReceived(BMessage *message)
 		case B_UNMAPPED_KEY_DOWN:
 		case B_KEY_DOWN:
 		{
-			rdpInput* input = instance->input;
+			rdpInput* input = instance->context->input;
 
-			const char *bytes;
 			int32 key;
 			uint32 keycode;
 			message->FindInt32("key", &key);
 
-			keycode = haiku_scan_codes[(uint8)key-1];
-			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
+			keycode = haiku_key_code(key);
+			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, freerdp_settings_get_uint32(input->context->settings, FreeRDP_KeyboardType));
 
 			if (scancode)
-				freerdp_input_send_keyboard_event_ex(input, TRUE, scancode);
+				freerdp_input_send_keyboard_event_ex(input, TRUE, FALSE, scancode);
 
 			break;
 		}
 		case B_UNMAPPED_KEY_UP:
 		case B_KEY_UP:
 		{
-			rdpInput* input = instance->input;
+			rdpInput* input = instance->context->input;
 
-			const char *bytes;
 			int32 key;
 			uint32 keycode;
 			message->FindInt32("key",&key);
 
-			keycode = haiku_scan_codes[(uint8)key-1];
-			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
+			keycode = haiku_key_code(key);
+			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, freerdp_settings_get_uint32(input->context->settings, FreeRDP_KeyboardType));
 
 			if (scancode)
-				freerdp_input_send_keyboard_event_ex(input, FALSE, scancode);
+				freerdp_input_send_keyboard_event_ex(input, FALSE, FALSE, scancode);
 
 			break;
 		}
 		case B_MOUSE_WHEEL_CHANGED:
 			{
-				rdpInput* input = instance->input;
+				rdpInput* input = instance->context->input;
 		 		BPoint pos = view->ToRemote(view->GetLastMousePos());
 
 			 	float shift=0;
@@ -144,41 +150,12 @@ RDPWindow::MessageReceived(BMessage *message)
 						flags |= PTR_FLAGS_WHEEL_NEGATIVE | 0x0088;
 			        }
 				}
-				input->MouseEvent(input, flags, pos.x, pos.y);
+				freerdp_input_send_mouse_event(input, flags, pos.x, pos.y);
 				break;
 			}
 		case B_CLIPBOARD_CHANGED:
-			{
-				HaikuContext *hfc = (HaikuContext*)instance->context;
-
-				BMessage *clip = NULL;
-				const char *data = NULL;
-				ssize_t size = 0;
-
-				if(be_clipboard->Lock())
-				{
-					if((clip = be_clipboard->Data()))
-					{
-						if (clip->FindData("text/plain", B_MIME_TYPE, (const void**)&data, &size) == B_OK)
-						{
-							if (data != NULL && size > 0)
-							{
-								BString textString(data, size);
-								UINT32 formatId = ClipboardRegisterFormat(hfc->clipboard, "UTF8_STRING");
-								ClipboardSetData(hfc->clipboard, formatId, textString.String(), textString.Length() + 1);
-							}
-							else
-							{
-								ClipboardEmpty(hfc->clipboard);
-							}
-
-							haiku_cliprdr_send_client_format_list(hfc->cliprdr);
-						}
-					}
-					be_clipboard->Unlock();
-				}
-				break;
-			}
+			haiku_cliprdr_changed((HaikuContext*)instance->context);
+			break;
 		default:
 			BWindow::MessageReceived(message);
 			break;
@@ -196,6 +173,6 @@ RDPWindow::SetInstance(freerdp *inst)
 bool
 RDPWindow::QuitRequested()
 {
-	freerdp_abort_connect(instance);
+	freerdp_abort_connect_context(instance->context);
 	return false;
 }

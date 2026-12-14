@@ -44,6 +44,7 @@ class RDPView : public BView
 		void 	Paint();
 		void 	SetBufferSize(int width, int height);
 		void 	SetInstance(freerdp *instance);
+		void	CopyIn(const uint8* source, uint32 stride, int x, int y, int w, int h);
 		uint32	*GetBuffer();
 		uint32	GetBufferSize();
 		BPoint	GetLastMousePos() { return lastPos; };

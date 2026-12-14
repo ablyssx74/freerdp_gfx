@@ -1,0 +1,36 @@
+# Builds freerdp_gfx for Vitruvian (V\OS). Needs: g++ pkg-config freerdp3-dev libwinpr3-dev
+#   make -f Makefile.vitruvian          build/freerdp_gfx
+#   make -f Makefile.vitruvian deb      build/freerdp-gfx_<version>-1_amd64.deb
+VERSION := $(shell tr -d 'v\n' < VERSION)
+# FreeRDP's paths are named here: its .pc files ask for development packages (zlib) that the build does not use
+RDP_CFLAGS := -I/usr/include/freerdp3 -I/usr/include/winpr3
+RDP_LIBS := -lfreerdp-client3 -lfreerdp3 -lwinpr3
+SRCS := $(wildcard client/Haiku/*.cpp)
+DEB := build/freerdp-gfx_$(VERSION)-1_amd64.deb
+# the package installs only on the Vitruvian it was built on
+VOS_VERSION := $(shell dpkg-query -W -f='$${Version}' vos)
+
+build/freerdp_gfx: $(SRCS) $(wildcard client/Haiku/*.h) client/Haiku/haiku_resources.rdef
+	mkdir -p build
+	$(CXX) -std=c++17 -O2 -Wall -Iclient/Haiku $(shell pkg-config --cflags vos) $(RDP_CFLAGS) $(SRCS) -o $@ \
+		$(shell pkg-config --libs vos) $(RDP_LIBS)
+	rc -o build/freerdp_gfx.rsrc client/Haiku/haiku_resources.rdef
+	xres -o $@ build/freerdp_gfx.rsrc
+	mimeset -f $@
+
+deb: build/freerdp_gfx
+	rm -rf build/deb
+	mkdir -p build/deb/DEBIAN build/deb/usr/bin build/deb/usr/share/doc/freerdp-gfx
+	cp -a build/freerdp_gfx build/deb/usr/bin/
+	cp LICENSE build/deb/usr/share/doc/freerdp-gfx/copyright
+	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-1' 'Architecture: amd64' \
+		'Maintainer: ablyssx74 <ablyssx74@users.noreply.github.com>' \
+		'Depends: vos (= $(VOS_VERSION)), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3' \
+		'Description: FreeRDP in a native Vitruvian window' \
+		' Run it in Terminal as freerdp_gfx.' > build/deb/DEBIAN/control
+	dpkg-deb --root-owner-group --build build/deb $(DEB)
+
+clean:
+	rm -rf build
+
+.PHONY: deb clean

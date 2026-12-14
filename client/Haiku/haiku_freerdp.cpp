@@ -43,9 +43,7 @@
 #include <Alert.h>
 #include <Rect.h>
 
-#include <freerdp/gdi/gfx.h>
 #include <freerdp/channels/rdpgfx.h>
-#include <freerdp/client/rdpgfx.h>
 
 #define TAG CLIENT_TAG("haiku")
 
@@ -87,18 +85,28 @@ static char* haiku_ask(const char* what, bool hidden)
 // an empty one and ends the session, so ask before connecting. False if there is no answer.
 static bool haiku_ask_credentials(rdpSettings* settings)
 {
-	if (!isatty(STDIN_FILENO) || settings->CredentialsFromStdin || settings->SmartcardLogon || settings->PasswordHash != NULL
-		|| (settings->Password != NULL && settings->Password[0] != '\0'))
+	const char* password = freerdp_settings_get_string(settings, FreeRDP_Password);
+	if (!isatty(STDIN_FILENO) || freerdp_settings_get_bool(settings, FreeRDP_CredentialsFromStdin)
+		|| freerdp_settings_get_bool(settings, FreeRDP_SmartcardLogon)
+		|| freerdp_settings_get_string(settings, FreeRDP_PasswordHash) != NULL
+		|| (password != NULL && password[0] != '\0'))
 		return true;
 
-	if (settings->Username == NULL || settings->Username[0] == '\0') {
-		free(settings->Username);
-		if ((settings->Username = haiku_ask("User name", false)) == NULL)
+	const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
+	if (user == NULL || user[0] == '\0') {
+		char* answer = haiku_ask("User name", false);
+		bool set = answer != NULL && freerdp_settings_set_string(settings, FreeRDP_Username, answer);
+		free(answer);
+		if (!set)
 			return false;
 	}
 
-	free(settings->Password);
-	return (settings->Password = haiku_ask("Password", true)) != NULL;
+	char* answer = haiku_ask("Password", true);
+	bool set = answer != NULL && freerdp_settings_set_string(settings, FreeRDP_Password, answer);
+	if (answer != NULL)
+		memset(answer, 0, strlen(answer));
+	free(answer);
+	return set;
 }
 
 static void haiku_tell(const char* message)
@@ -120,7 +128,7 @@ public:
 	virtual bool QuitRequested()
 	{
 		if (haiku_instance != NULL) {
-			freerdp_abort_connect(haiku_instance);
+			freerdp_abort_connect_context(haiku_instance->context);
 			// let the connection's thread close its window first; not for ever
 			WaitForSingleObject(haiku_client_done, 3000);
 		}
@@ -128,47 +136,30 @@ public:
 	}
 };
 
-static void haiku_OnChannelConnectedEventHandler(void* context, ChannelConnectedEventArgs* e)
+static void haiku_OnChannelConnectedEventHandler(void* context, const ChannelConnectedEventArgs* e)
 {
-	rdpSettings* settings;
-	HaikuContext* hfc;
-
 	if (!context || !e)
-	{
-		WLog_FATAL(TAG, "%s(context=%p, EventArgs=%p", __FUNCTION__, context, (void*)e);
 		return;
-	}
-
-	hfc = (HaikuContext*)context;
 
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
-		haiku_cliprdr_init(hfc, (CliprdrClientContext*)e->pInterface);
-	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
-	{
-		// the graphics pipeline is drawn into the same picture as everything else
-		haiku_signed_in = true;
-		gdi_graphics_pipeline_init(((rdpContext*)context)->gdi, (RdpgfxClientContext*)e->pInterface);
+		haiku_cliprdr_init((HaikuContext*)context, (CliprdrClientContext*)e->pInterface);
+	else {
+		if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
+			haiku_signed_in = true;
+		// FreeRDP's own handler draws the graphics pipeline into the same picture as everything else
+		freerdp_client_OnChannelConnectedEventHandler(context, e);
 	}
 }
 
-static void haiku_OnChannelDisconnectedEventHandler(void* context,
-                                                      ChannelDisconnectedEventArgs* e)
+static void haiku_OnChannelDisconnectedEventHandler(void* context, const ChannelDisconnectedEventArgs* e)
 {
-	rdpSettings* settings;
-	HaikuContext* hfc;
-
 	if (!context || !e)
-	{
-		WLog_FATAL(TAG, "%s(context=%p, EventArgs=%p", __FUNCTION__, context, (void*)e);
 		return;
-	}
-
-	hfc = (HaikuContext*)context;
 
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
-		haiku_cliprdr_uninit(hfc, (CliprdrClientContext*)e->pInterface);
-	else if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
-		gdi_graphics_pipeline_uninit(((rdpContext*)context)->gdi, (RdpgfxClientContext*)e->pInterface);
+		haiku_cliprdr_uninit((HaikuContext*)context, (CliprdrClientContext*)e->pInterface);
+	else
+		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
 }
 
 static int haiku_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
@@ -202,22 +193,9 @@ static BOOL haiku_end_paint(rdpContext* context)
 	if (gdi->primary->hdc->hwnd->invalid->null)
 		return TRUE;
 
-	char* data = (char*)h_context->window->view->GetBuffer();
-
-	int x = gdi->primary->hdc->hwnd->invalid->x;
-	int y = gdi->primary->hdc->hwnd->invalid->y;
-	int w = gdi->primary->hdc->hwnd->invalid->w;
-	int h = gdi->primary->hdc->hwnd->invalid->h;
-
-	for (int i = 0; i < h; i++)
-	{
-		memcpy(data + ((i + y) * (gdi->width * GetBytesPerPixel(
-			gdi->dstFormat))) + x * GetBytesPerPixel(gdi->dstFormat),
-			gdi->primary_buffer + ((i + y) * (gdi->width *
-			GetBytesPerPixel(gdi->dstFormat))) + x * GetBytesPerPixel(gdi->dstFormat),
-			w * GetBytesPerPixel(gdi->dstFormat));
-	}
-
+	h_context->window->view->CopyIn(gdi->primary_buffer, gdi->stride,
+		gdi->primary->hdc->hwnd->invalid->x, gdi->primary->hdc->hwnd->invalid->y,
+		gdi->primary->hdc->hwnd->invalid->w, gdi->primary->hdc->hwnd->invalid->h);
 	h_context->window->view->Paint();
 
 	return TRUE;
@@ -227,7 +205,8 @@ static BOOL haiku_end_paint(rdpContext* context)
 // this screen.
 static void haiku_size_scaled_window(RDPWindow* window, rdpSettings* settings, int width, int height)
 {
-	float w = settings->SmartSizingWidth, h = settings->SmartSizingHeight;
+	float w = freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingWidth);
+	float h = freerdp_settings_get_uint32(settings, FreeRDP_SmartSizingHeight);
 	if (w <= 0 || h <= 0) {
 		BScreen screen;
 		float scale = min_c((screen.Frame().Width() + 1) * 0.8f / width, (screen.Frame().Height() + 1) * 0.8f / height);
@@ -243,8 +222,9 @@ static void haiku_size_scaled_window(RDPWindow* window, rdpSettings* settings, i
 static BOOL haiku_desktop_resize(rdpContext* context)
 {
 	HaikuContext* h_context = (HaikuContext*)context;
-	int width = context->settings->DesktopWidth;
-	int height = context->settings->DesktopHeight;
+	int width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
+	int height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
+	bool scaled = freerdp_settings_get_bool(context->settings, FreeRDP_SmartSizing);
 
 	if (h_context->window == NULL || !h_context->window->Lock())
 		return gdi_resize(context->gdi, width, height);
@@ -253,9 +233,9 @@ static BOOL haiku_desktop_resize(rdpContext* context)
 	if (done)
 	{
 		h_context->window->view->SetBufferSize(width, height);
-		if (!context->settings->SmartSizing)
+		if (!scaled)
 			h_context->window->ResizeTo(width - 1, height - 1);
-		else if (!context->settings->Fullscreen)
+		else if (!freerdp_settings_get_bool(context->settings, FreeRDP_Fullscreen))
 			haiku_size_scaled_window(h_context->window, context->settings, width, height);
 		h_context->window->view->Invalidate();
 	}
@@ -265,99 +245,70 @@ static BOOL haiku_desktop_resize(rdpContext* context)
 
 static BOOL haiku_pre_connect(freerdp* instance)
 {
-	int rc;
-	rdpSettings* settings;
-
-	if (!instance)
+	if (!instance || !instance->context || !instance->context->settings)
 		return FALSE;
 
-	settings = instance->settings;
+	rdpSettings* settings = instance->context->settings;
 
-	if (!settings)
+	if (!freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE))
 		return FALSE;
-
-	settings->OrderSupport[NEG_DSTBLT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_PATBLT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_SCRBLT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_OPAQUE_RECT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_DRAWNINEGRID_INDEX] = FALSE;
-	settings->OrderSupport[NEG_MULTIDSTBLT_INDEX] = FALSE;
-	settings->OrderSupport[NEG_MULTIPATBLT_INDEX] = FALSE;
-	settings->OrderSupport[NEG_MULTISCRBLT_INDEX] = FALSE;
-	settings->OrderSupport[NEG_MULTIOPAQUERECT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_MULTI_DRAWNINEGRID_INDEX] = FALSE;
-	settings->OrderSupport[NEG_LINETO_INDEX] = TRUE;
-	settings->OrderSupport[NEG_POLYLINE_INDEX] = TRUE;
-	settings->OrderSupport[NEG_MEMBLT_INDEX] = TRUE;
-	settings->OrderSupport[NEG_MEM3BLT_INDEX] = FALSE;
-	settings->OrderSupport[NEG_SAVEBITMAP_INDEX] = FALSE;
-	settings->OrderSupport[NEG_GLYPH_INDEX_INDEX] = FALSE;
-	settings->OrderSupport[NEG_FAST_INDEX_INDEX] = FALSE;
-	settings->OrderSupport[NEG_FAST_GLYPH_INDEX] = FALSE;
-	settings->OrderSupport[NEG_POLYGON_SC_INDEX] = FALSE;
-	settings->OrderSupport[NEG_POLYGON_CB_INDEX] = FALSE;
-	settings->OrderSupport[NEG_ELLIPSE_SC_INDEX] = FALSE;
-	settings->OrderSupport[NEG_ELLIPSE_CB_INDEX] = FALSE;
 
 	PubSub_SubscribeChannelConnected(instance->context->pubSub, haiku_OnChannelConnectedEventHandler);
 	PubSub_SubscribeChannelDisconnected(instance->context->pubSub, haiku_OnChannelDisconnectedEventHandler);
 
-	if (settings->Fullscreen)
+	if (freerdp_settings_get_bool(settings, FreeRDP_Fullscreen))
 	{
 		BScreen screen;
-		settings->DesktopWidth = (UINT32) screen.Frame().right + 1;
-		settings->DesktopHeight = (UINT32) screen.Frame().bottom + 1;
+		if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)screen.Frame().right + 1)
+			|| !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, (UINT32)screen.Frame().bottom + 1))
+			return FALSE;
 	}
-
-	if (!freerdp_client_load_addins(instance->context->channels, instance->settings))
-		return FALSE;
 
 	return TRUE;
 }
 
 static BOOL haiku_post_connect(freerdp* instance)
 {
-	rdpGdi* gdi;
-	rdpContext* context;
-	rdpSettings* settings;
-
-	context = ((rdpContext*) instance->context);
-
+	rdpContext* context = instance->context;
 	HaikuContext* h_context = (HaikuContext*)context;
 
 	if (!gdi_init(instance, PIXEL_FORMAT_BGRA32))
 		return FALSE;
 
-	gdi = instance->context->gdi;
-	settings = instance->settings;
+	rdpGdi* gdi = context->gdi;
+	rdpSettings* settings = context->settings;
 
-	instance->update->BeginPaint = haiku_begin_paint;
-	instance->update->EndPaint = haiku_end_paint;
-	instance->update->DesktopResize = haiku_desktop_resize;
+	context->update->BeginPaint = haiku_begin_paint;
+	context->update->EndPaint = haiku_end_paint;
+	context->update->DesktopResize = haiku_desktop_resize;
 
 	if (h_context->window == NULL)
 	{
 		char wndTitle[256]={"FreeRDP"};
+		bool fullscreen = freerdp_settings_get_bool(settings, FreeRDP_Fullscreen);
+		const char* title = freerdp_settings_get_string(settings, FreeRDP_WindowTitle);
+		const char* server = freerdp_settings_get_string(settings, FreeRDP_ServerHostname);
+		UINT32 port = freerdp_settings_get_uint32(settings, FreeRDP_ServerPort);
 
 		BRect rect = BRect(50, 50, 50 + gdi->width, 50 + gdi->height);
 
-		if (settings->Fullscreen)
+		if (fullscreen)
 			rect = BRect(0, 0, gdi->width, gdi->height);
-		
-		if (settings->WindowTitle != NULL)
-			snprintf(wndTitle, 255, "%s", settings->WindowTitle);
-		else if (settings->ServerPort == 3389)
-			snprintf(wndTitle, 255, "FreeRDP: %s", settings->ServerHostname);
+
+		if (title != NULL)
+			snprintf(wndTitle, sizeof(wndTitle), "%s", title);
+		else if (port == 3389)
+			snprintf(wndTitle, sizeof(wndTitle), "FreeRDP: %s", server);
 		else
-			snprintf(wndTitle, 255, "FreeRDP: %S:%u", settings->ServerHostname, settings->ServerPort);
+			snprintf(wndTitle, sizeof(wndTitle), "FreeRDP: %s:%u", server, (unsigned)port);
 
 		h_context->window = new RDPWindow(rect, wndTitle, instance);
-		if (settings->SmartSizing)
+		if (freerdp_settings_get_bool(settings, FreeRDP_SmartSizing))
 		{
 			RDPView* view = h_context->window->view;
 			view->SetFlags(view->Flags() | B_FULL_UPDATE_ON_RESIZE);
 			view->SetViewColor(B_TRANSPARENT_COLOR);
-			if (!settings->Fullscreen)
+			if (!fullscreen)
 			{
 				h_context->window->SetFlags(h_context->window->Flags() & ~(B_NOT_RESIZABLE | B_NOT_ZOOMABLE));
 				haiku_size_scaled_window(h_context->window, settings, gdi->width, gdi->height);
@@ -424,7 +375,7 @@ static DWORD haiku_client_run(LPVOID arg)
 		return 0;
 	}
 
-	while (!freerdp_shall_disconnect(instance))
+	while (!freerdp_shall_disconnect_context(context))
 	{
 		nCount = freerdp_get_event_handles(instance->context, &handles[0], 64);
 
@@ -492,8 +443,7 @@ static BOOL haiku_client_new(freerdp* instance, rdpContext* context)
 	instance->PreConnect = haiku_pre_connect;
 	instance->PostConnect = haiku_post_connect;
 	instance->PostDisconnect = haiku_post_disconnect;
-	instance->Authenticate = client_cli_authenticate;
-	instance->GatewayAuthenticate = client_cli_gw_authenticate;
+	instance->AuthenticateEx = client_cli_authenticate_ex;
 	instance->VerifyCertificateEx = client_cli_verify_certificate_ex;
 	instance->VerifyChangedCertificateEx = client_cli_verify_changed_certificate_ex;
 	instance->PresentGatewayMessage = client_cli_present_gateway_message;
@@ -541,7 +491,7 @@ int main(int argc, char* argv[])
 		goto fail;
 	}
 
-	if (settings->ServerHostname != NULL && !haiku_ask_credentials(settings))
+	if (freerdp_settings_get_string(settings, FreeRDP_ServerHostname) != NULL && !haiku_ask_credentials(settings))
 		goto fail;
 
 	haiku_client_done = CreateEvent(NULL, TRUE, FALSE, NULL);

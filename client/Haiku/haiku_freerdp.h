@@ -22,38 +22,36 @@
 extern "C" {
 #include <freerdp/freerdp.h>
 #include <freerdp/constants.h>
+#include <freerdp/error.h>
+#include <freerdp/client.h>
 #include <freerdp/gdi/gdi.h>
-#include <freerdp/client/file.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/channels/channels.h>
-#include <freerdp/locale/keyboard.h>
-#include <freerdp/api.h>
 #include <freerdp/log.h>
 
 #include <winpr/crt.h>
-#include <winpr/clipboard.h>
-#include <winpr/crt.h>
+#include <winpr/input.h>
+#include <winpr/string.h>
 #include <winpr/synch.h>
+#include <winpr/thread.h>
+#include <winpr/user.h>
 }
 
 class RDPWindow;
 
 struct haiku_context
 {
-	rdpContext _p;
+	// first: FreeRDP's client library treats the context as one of these
+	rdpClientContext common;
 
 	RDPWindow *window;
 
-	wClipboard* clipboard;
-	BOOL clipboardSync;
-	UINT32 numServerFormats;
-	UINT32 requestedFormatId;
-	HANDLE clipboardRequestEvent;
-	CLIPRDR_FORMAT* serverFormats;
 	CliprdrClientContext* cliprdr;
-	UINT32 clipboardCapabilities;
+	UINT32 requestedFormatId;
+	// the text last taken from the server, so that it is not announced back to it
+	char* clipboardFromServer;
 };
 typedef struct haiku_context HaikuContext;
 

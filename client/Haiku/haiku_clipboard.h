@@ -21,8 +21,9 @@
 
 #include "haiku_freerdp.h"
 
-FREERDP_LOCAL UINT haiku_cliprdr_send_client_format_list(CliprdrClientContext* cliprdr);
-FREERDP_LOCAL BOOL haiku_cliprdr_init(haiku_context* afc, CliprdrClientContext* cliprdr);
-FREERDP_LOCAL BOOL haiku_cliprdr_uninit(haiku_context* afc, CliprdrClientContext* cliprdr);
+// the host's clipboard has changed
+void haiku_cliprdr_changed(HaikuContext* hfc);
+void haiku_cliprdr_init(HaikuContext* hfc, CliprdrClientContext* cliprdr);
+void haiku_cliprdr_uninit(HaikuContext* hfc, CliprdrClientContext* cliprdr);
 
 #endif // FREERDP_CLIENT_HAIKU_CLIPRDR_H
