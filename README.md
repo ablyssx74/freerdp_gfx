@@ -45,6 +45,11 @@ FreeRDP 3 (the system's, from Debian). It is used the same way:
 
     freerdp_gfx /u:NAME /v:ADDRESS /gfx:AVC420 /smart-sizing
 
+With an NVIDIA card (the driver from vos-nvidia, which brings `libnvcuvid1`), the video is decoded by the card and its
+colours and scaling are done by a shader, so the processor is left almost idle (about a tenth of what the software
+decoding takes). Without NVIDIA it works as before; `HAIKU_GFX_NO_GPU=1` turns the card's part off, and
+`HAIKU_GFX_GPU_DEBUG=1` says what it does. [test/gputest.cpp](test/gputest.cpp) feeds a video file to that part without a server.
+
 The clipboard carries plain text both ways. Install it with Ablyss Package Manager, or take the `.deb` from the releases;
 it installs only on the `vos` version named there.
 

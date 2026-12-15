@@ -18,6 +18,7 @@
 
 #include "haiku_window.h"
 #include "haiku_view.h"
+#include "haiku_gpu.h"
 
 #include <math.h>
 
@@ -31,7 +32,8 @@ RDPView::RDPView(BRect rect) :
 
 RDPView::RDPView(BRect rect, int width, int height) :
 	BView(rect, "RDPView", B_FOLLOW_ALL, B_WILL_DRAW | B_PULSE_NEEDED | B_FRAME_EVENTS),
-	showBar(false)
+	showBar(false),
+	barView(NULL)
 {
 	buffer_width = width;
 	buffer_height = height;
@@ -69,6 +71,7 @@ RDPView::Pulse(void)
 		{
 			showBar = true;
 			Invalidate();
+			UpdateBar();
 		}
 		return;
 	}
@@ -77,6 +80,7 @@ RDPView::Pulse(void)
 	{
 		showBar = false;
 		Invalidate();
+		UpdateBar();
 	}
 	tickCount = 0;
 }
@@ -200,6 +204,9 @@ void RDPView::MouseUp(BPoint p)
 void
 RDPView::Draw(BRect r)
 {
+	if (haiku_gpu_active())
+		return;		// the card's view covers this one
+
 	uint32 dx = Bounds().Width() / 3;
 	uint32 h = showBar ? 20 : 2;
 
@@ -242,6 +249,71 @@ RDPView::Draw(BRect r)
 		DrawString(title, BPoint(Bounds().Width()/2 - width/2, 16));
 	}
 }
+
+// The yellow bar of the top middle, over the card's view (which is a view of its own, that this cannot draw on).
+class RDPBarView : public BView
+{
+public:
+	RDPBarView(BRect frame, RDPView* owner, const BString& title) :
+		BView(frame, "bar", B_FOLLOW_NONE, B_WILL_DRAW), fOwner(owner), fTitle(title)
+	{
+		SetViewColor(B_TRANSPARENT_COLOR);
+		fFont = be_bold_font;
+		fFont.SetSize(14);
+	}
+
+	virtual void Draw(BRect)
+	{
+		BRect bounds = Bounds();
+		float h = bounds.Height();
+		SetDrawingMode(B_OP_COPY);
+		SetHighColor(255, 203, 0);
+		SetLowColor(255, 203, 0);
+		FillRect(bounds);
+		SetHighColor(179, 143, 0);
+		SetLowColor(179, 143, 0);
+		StrokeRect(bounds);
+
+		SetDrawingMode(B_OP_ALPHA);
+		StrokeRect(BRect(3, 3, h - 3, h - 3));
+
+		SetHighColor(0, 0, 0);
+		SetLowColor(0, 0, 0);
+		SetFont(&fFont, B_FONT_ALL);
+		float width = fFont.StringWidth(fTitle);
+		DrawString(fTitle, BPoint(bounds.Width() / 2 - width / 2, 16));
+	}
+
+	virtual void MouseDown(BPoint where) { fOwner->MouseDown(ConvertToParent(where)); }
+	virtual void MouseUp(BPoint where) { fOwner->MouseUp(ConvertToParent(where)); }
+	virtual void MouseMoved(BPoint where, uint32 transit, const BMessage* message)
+	{
+		fOwner->MouseMoved(ConvertToParent(where), transit, message);
+	}
+
+private:
+	RDPView* fOwner;
+	BString fTitle;
+	BFont fFont;
+};
+
+
+void
+RDPView::UpdateBar()
+{
+	if (!haiku_gpu_active())
+		return;
+	if (showBar) {
+		if (barView == NULL) {
+			uint32 dx = Bounds().Width() / 3;
+			barView = new RDPBarView(BRect(dx, 0, dx * 2, 20), this, title);
+			AddChild(barView);
+		} else if (barView->IsHidden())
+			barView->Show();
+	} else if (barView != NULL && !barView->IsHidden())
+		barView->Hide();
+}
+
 
 void
 RDPView::Paint()

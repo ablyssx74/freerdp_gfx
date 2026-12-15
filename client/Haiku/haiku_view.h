@@ -34,14 +34,20 @@
 
 #include "haiku_freerdp.h"
 
+class RDPGlView;
+class RDPBarView;
+
 class RDPView : public BView 
 {
+		friend class RDPGlView;
+		friend class RDPBarView;
  public:
 		RDPView(BRect rect);
 		RDPView(BRect rect, int width, int height);
 		~RDPView() { };
 
 		void 	Paint();
+		void	UpdateBar();	// the yellow bar at the top, when the card draws the picture
 		void 	SetBufferSize(int width, int height);
 		void 	SetInstance(freerdp *instance);
 		void	CopyIn(const uint8* source, uint32 stride, int x, int y, int w, int h);
@@ -76,6 +82,7 @@ private:
 		bool	showBar;
 		BFont 	font;
 		BString title;
+		RDPBarView *barView;
 };
 
 #endif // FREERDP_CLIENT_HAIKU_VIEW_H

@@ -44,6 +44,7 @@
 #include <Rect.h>
 
 #include <freerdp/channels/rdpgfx.h>
+#include "haiku_gpu.h"
 
 #define TAG CLIENT_TAG("haiku")
 
@@ -148,6 +149,12 @@ static void haiku_OnChannelConnectedEventHandler(void* context, const ChannelCon
 			haiku_signed_in = true;
 		// FreeRDP's own handler draws the graphics pipeline into the same picture as everything else
 		freerdp_client_OnChannelConnectedEventHandler(context, e);
+		// ... and where the machine has NVIDIA's video decoder, the card takes the video from it
+		if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0) {
+			HaikuContext* h_context = (HaikuContext*)context;
+			if (h_context->window != NULL && h_context->window->view != NULL)
+				haiku_gpu_attach((RdpgfxClientContext*)e->pInterface, h_context->window->view);
+		}
 	}
 }
 
@@ -158,8 +165,11 @@ static void haiku_OnChannelDisconnectedEventHandler(void* context, const Channel
 
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 		haiku_cliprdr_uninit((HaikuContext*)context, (CliprdrClientContext*)e->pInterface);
-	else
+	else {
+		if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
+			haiku_gpu_detach();
 		freerdp_client_OnChannelDisconnectedEventHandler(context, e);
+	}
 }
 
 static int haiku_logon_error_info(freerdp* instance, UINT32 data, UINT32 type)
@@ -191,6 +201,10 @@ static BOOL haiku_end_paint(rdpContext* context)
 		return TRUE;
 
 	if (gdi->primary->hdc->hwnd->invalid->null)
+		return TRUE;
+
+	// the card draws the video; what is in the processor's picture would only be drawn over it
+	if (haiku_gpu_active())
 		return TRUE;
 
 	h_context->window->view->CopyIn(gdi->primary_buffer, gdi->stride,
