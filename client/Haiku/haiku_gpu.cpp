@@ -59,7 +59,12 @@ public:
 	// The newest picture the data gives (NV12, in memory), or NULL.
 	const AVFrame* Decode(const uint8* data, uint32 length)
 	{
+		// The decoder takes a picture for finished only when it sees the next one begin, which on a screen where nothing
+		// else moves is the next key pressed: the picture is followed by the start of one (a delimiter, and a start code).
+		static const uint8 kEndOfPicture[] = {0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1};
 		fBuffer.assign(data, data + length);
+		fBuffer.insert(fBuffer.end(), kEndOfPicture, kEndOfPicture + sizeof(kEndOfPicture));
+		length += sizeof(kEndOfPicture);
 		fBuffer.resize(length + AV_INPUT_BUFFER_PADDING_SIZE, 0);
 
 		AVPacket* packet = av_packet_alloc();
