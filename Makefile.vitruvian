@@ -26,9 +26,9 @@ deb: build/freerdp_gfx
 	mkdir -p build/deb/DEBIAN build/deb/usr/bin build/deb/usr/share/doc/freerdp-gfx
 	cp -a build/freerdp_gfx build/deb/usr/bin/
 	cp LICENSE build/deb/usr/share/doc/freerdp-gfx/copyright
-	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-1' 'Architecture: amd64' \
+	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-2' 'Architecture: amd64' \
 		'Maintainer: ablyssx74 <ablyssx74@users.noreply.github.com>' \
-		'Depends: vos (= $(VOS_VERSION)), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, libavcodec61, libavutil59, libgl1' \
+		'Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, libavcodec61, libavutil59, libgl1' \
 		'Recommends: libnvcuvid1' \
 		'Description: FreeRDP in a native Vitruvian window' \
 		' Run it in Terminal as freerdp_gfx.' > build/deb/DEBIAN/control
