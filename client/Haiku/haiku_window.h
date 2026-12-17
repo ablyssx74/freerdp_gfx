@@ -28,6 +28,8 @@
 #include <View.h>
 #include <OS.h>
 
+#include <set>
+
 #include "haiku_freerdp.h"
 #include "haiku_view.h"
 
@@ -41,6 +43,7 @@ class RDPWindow : public BWindow {
 
 		virtual void 	MessageReceived(BMessage *message);
 		virtual void	DispatchMessage(BMessage* message, BHandler* handler);
+		virtual void	WindowActivated(bool active);
 		bool			QuitRequested();
 		
 		void 			SetInstance(freerdp *instance);
@@ -48,6 +51,7 @@ class RDPWindow : public BWindow {
 		RDPView			*view;
 	private:
 		freerdp 		*instance;
+		std::set<DWORD>	heldKeys;	// sent to the server as down, and not up again yet
 };
 
 #endif // FREERDP_CLIENT_HAIKU_WINDOW_H
