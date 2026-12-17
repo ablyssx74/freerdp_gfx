@@ -9,7 +9,7 @@ RDP_LIBS := -lfreerdp-client3 -lfreerdp3 -lwinpr3
 GPU_CFLAGS := $(shell pkg-config --cflags libavcodec libavutil)
 GPU_LIBS := $(shell pkg-config --libs libavcodec libavutil) -lopengl -l:libGL.so.1
 SRCS := $(wildcard client/Haiku/*.cpp)
-DEB := build/freerdp-gfx_$(VERSION)-4_amd64.deb
+DEB := build/freerdp-gfx_$(VERSION)-5_amd64.deb
 # the package installs only on the Vitruvian it was built on
 VOS_VERSION := $(shell dpkg-query -W -f='$${Version}' vos)
 
@@ -26,7 +26,7 @@ deb: build/freerdp_gfx
 	mkdir -p build/deb/DEBIAN build/deb/usr/bin build/deb/usr/share/doc/freerdp-gfx
 	cp -a build/freerdp_gfx build/deb/usr/bin/
 	cp LICENSE build/deb/usr/share/doc/freerdp-gfx/copyright
-	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-4' 'Architecture: amd64' \
+	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-5' 'Architecture: amd64' \
 		'Maintainer: ablyssx74 <ablyssx74@users.noreply.github.com>' \
 		'Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, libavcodec61, libavutil59, libgl1' \
 		'Recommends: libnvcuvid1' \
