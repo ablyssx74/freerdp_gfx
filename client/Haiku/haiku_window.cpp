@@ -103,8 +103,10 @@ RDPWindow::MessageReceived(BMessage *message)
 			keycode = haiku_scan_codes[(uint8)key-1];
 			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
 
-			if (scancode)
+			if (scancode) {
 				freerdp_input_send_keyboard_event_ex(input, TRUE, scancode);
+				heldKeys.insert(scancode);
+			}
 
 			break;
 		}
@@ -121,8 +123,10 @@ RDPWindow::MessageReceived(BMessage *message)
 			keycode = haiku_scan_codes[(uint8)key-1];
 			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
 
-			if (scancode)
+			if (scancode) {
 				freerdp_input_send_keyboard_event_ex(input, FALSE, scancode);
+				heldKeys.erase(scancode);
+			}
 
 			break;
 		}
@@ -183,6 +187,20 @@ RDPWindow::MessageReceived(BMessage *message)
 			BWindow::MessageReceived(message);
 			break;
 	}
+}
+
+
+// A key still down when another window comes to the front is let go of there, out of sight of this one (Alt, after a
+// shortcut that opens a program): the server is told it is up, or it goes on holding it.
+void
+RDPWindow::WindowActivated(bool active)
+{
+	BWindow::WindowActivated(active);
+	if (active)
+		return;
+	for (DWORD scancode : heldKeys)
+		freerdp_input_send_keyboard_event_ex(instance->input, FALSE, scancode);
+	heldKeys.clear();
 }
 
 
