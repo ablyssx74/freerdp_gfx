@@ -28,7 +28,7 @@
 #include <View.h>
 #include <OS.h>
 
-#include <set>
+#include <map>
 
 #include "haiku_freerdp.h"
 #include "haiku_view.h"
@@ -51,7 +51,8 @@ class RDPWindow : public BWindow {
 		RDPView			*view;
 	private:
 		freerdp 		*instance;
-		std::set<DWORD>	heldKeys;	// sent to the server as down, and not up again yet
+		// the keys down here (by Haiku's number for them), and what each was sent to the server as
+		std::map<int32, DWORD>	heldKeys;
 };
 
 #endif // FREERDP_CLIENT_HAIKU_WINDOW_H

@@ -46,6 +46,30 @@ VK_LWIN|KBDEXT,VK_RWIN|KBDEXT,127,0
 };
 
 
+// Num Lock is this computer's: the server has one of its own, which need not agree. So a key of the number pad is sent as
+// what it means here (a digit, or with Num Lock off or Shift down the key printed under it), and Num Lock is not sent.
+// 0: nothing is sent.
+static uint32 key_for_server(uint32 keycode, int32 modifiers)
+{
+	const bool digits = (modifiers & B_NUM_LOCK) != 0 && (modifiers & B_SHIFT_KEY) == 0;
+	switch (keycode) {
+		case VK_NUMLOCK:	return 0;
+		case VK_NUMPAD0:	return digits ? VK_KEY_0 : VK_INSERT|KBDEXT;
+		case VK_NUMPAD1:	return digits ? VK_KEY_1 : VK_END|KBDEXT;
+		case VK_NUMPAD2:	return digits ? VK_KEY_2 : VK_DOWN|KBDEXT;
+		case VK_NUMPAD3:	return digits ? VK_KEY_3 : VK_NEXT|KBDEXT;
+		case VK_NUMPAD4:	return digits ? VK_KEY_4 : VK_LEFT|KBDEXT;
+		case VK_NUMPAD5:	return digits ? VK_KEY_5 : 0;
+		case VK_NUMPAD6:	return digits ? VK_KEY_6 : VK_RIGHT|KBDEXT;
+		case VK_NUMPAD7:	return digits ? VK_KEY_7 : VK_HOME|KBDEXT;
+		case VK_NUMPAD8:	return digits ? VK_KEY_8 : VK_UP|KBDEXT;
+		case VK_NUMPAD9:	return digits ? VK_KEY_9 : VK_PRIOR|KBDEXT;
+		case VK_DECIMAL:	return digits ? VK_OEM_PERIOD : VK_DELETE|KBDEXT;
+		default:			return keycode;
+	}
+}
+
+
 RDPWindow::RDPWindow(BRect frame, const char* title, freerdp *inst)
 	: BWindow(BRect(frame.left, frame.top, frame.right - 1, frame.bottom - 1), title,
 		B_TITLED_WINDOW_LOOK, B_NORMAL_WINDOW_FEEL, B_NOT_RESIZABLE | B_NOT_ZOOMABLE)
@@ -95,17 +119,24 @@ RDPWindow::MessageReceived(BMessage *message)
 		{
 			rdpInput* input = instance->input;
 
-			const char *bytes;
-			int32 key;
-			uint32 keycode;
+			int32 key, modifiers = 0;
 			message->FindInt32("key", &key);
+			message->FindInt32("modifiers", &modifiers);
 
-			keycode = haiku_scan_codes[(uint8)key-1];
-			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
+			// (a key that repeats stays what it was when it went down, and is let go of as that)
+			DWORD scancode;
+			std::map<int32, DWORD>::iterator held = heldKeys.find(key);
+			if (held != heldKeys.end())
+				scancode = held->second;
+			else {
+				uint32 keycode = key_for_server(haiku_scan_codes[(uint8)key-1], modifiers);
+				scancode = keycode == 0 ? 0
+					: GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
+			}
 
 			if (scancode) {
 				freerdp_input_send_keyboard_event_ex(input, TRUE, scancode);
-				heldKeys.insert(scancode);
+				heldKeys[key] = scancode;
 			}
 
 			break;
@@ -113,19 +144,13 @@ RDPWindow::MessageReceived(BMessage *message)
 		case B_UNMAPPED_KEY_UP:
 		case B_KEY_UP:
 		{
-			rdpInput* input = instance->input;
-
-			const char *bytes;
 			int32 key;
-			uint32 keycode;
 			message->FindInt32("key",&key);
 
-			keycode = haiku_scan_codes[(uint8)key-1];
-			DWORD scancode = GetVirtualScanCodeFromVirtualKeyCode(keycode, input->context->settings->KeyboardType);
-
-			if (scancode) {
-				freerdp_input_send_keyboard_event_ex(input, FALSE, scancode);
-				heldKeys.erase(scancode);
+			std::map<int32, DWORD>::iterator held = heldKeys.find(key);
+			if (held != heldKeys.end()) {
+				freerdp_input_send_keyboard_event_ex(instance->input, FALSE, held->second);
+				heldKeys.erase(held);
 			}
 
 			break;
@@ -198,8 +223,8 @@ RDPWindow::WindowActivated(bool active)
 	BWindow::WindowActivated(active);
 	if (active)
 		return;
-	for (DWORD scancode : heldKeys)
-		freerdp_input_send_keyboard_event_ex(instance->input, FALSE, scancode);
+	for (const auto& held : heldKeys)
+		freerdp_input_send_keyboard_event_ex(instance->input, FALSE, held.second);
 	heldKeys.clear();
 }
 
