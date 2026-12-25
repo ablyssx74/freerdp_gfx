@@ -9,7 +9,12 @@ RDP_LIBS := -lfreerdp-client3 -lfreerdp3 -lwinpr3
 GPU_CFLAGS := $(shell pkg-config --cflags libavcodec libavutil)
 GPU_LIBS := $(shell pkg-config --libs libavcodec libavutil) -lopengl -l:libGL.so.1
 SRCS := $(wildcard client/Haiku/*.cpp)
-DEB := build/freerdp-gfx_$(VERSION)-7_amd64.deb
+# FFmpeg's library packages carry their major number, which differs between Debian releases
+AVCODEC := libavcodec$(shell pkg-config --modversion libavcodec | cut -d. -f1)
+AVUTIL := libavutil$(shell pkg-config --modversion libavutil | cut -d. -f1)
+# trixie's package has the plain name; another release's carries it, which APM looks for
+CODENAME := $(shell . /etc/os-release; echo $$VERSION_CODENAME)
+DEB := build/freerdp-gfx_$(VERSION)-7_amd64$(if $(filter trixie,$(CODENAME)),,.$(CODENAME)).deb
 # the package installs only on the Vitruvian it was built on
 VOS_VERSION := $(shell dpkg-query -W -f='$${Version}' vos)
 
@@ -28,7 +33,7 @@ deb: build/freerdp_gfx
 	cp LICENSE build/deb/usr/share/doc/freerdp-gfx/copyright
 	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-7' 'Architecture: amd64' \
 		'Maintainer: ablyssx74 <ablyssx74@users.noreply.github.com>' \
-		'Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, libavcodec61, libavutil59, libgl1' \
+		'Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, $(AVCODEC), $(AVUTIL), libgl1' \
 		'Suggests: vos-nvidia' \
 		'Description: FreeRDP in a native Vitruvian window' \
 		' Run it in Terminal as freerdp_gfx.' > build/deb/DEBIAN/control
