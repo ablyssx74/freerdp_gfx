@@ -40,7 +40,6 @@
 #include <Bitmap.h>
 #include <Screen.h>
 #include <View.h>
-#include <Alert.h>
 #include <Rect.h>
 
 #include <freerdp/channels/rdpgfx.h>
@@ -110,10 +109,10 @@ static bool haiku_ask_credentials(rdpSettings* settings)
 	return set;
 }
 
+// This program is run from a Terminal, so problems are reported there and not in an alert.
 static void haiku_tell(const char* message)
 {
 	fprintf(stderr, "%s\n", message);
-	(new BAlert("FreeRDP", message, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
 }
 
 // the connection, and set once its thread has finished with it
