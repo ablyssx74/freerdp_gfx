@@ -1,10 +1,23 @@
 # Builds freerdp_gfx: Haiku's FreeRDP window with the graphics pipeline connected. Needs freerdp_devel (the headers);
 # it links with the system's FreeRDP libraries.
 #   make            build/freerdp_gfx
-#   make package    build/freerdp_gfx-<version>-1-x86_64.hpkg
+#   make package    build/freerdp_gfx-<version>-<revision>-<arch>.hpkg
+# On 32-bit Haiku it needs freerdp_x86_devel and the newer compiler: setarch x86 make package
 VERSION := $(shell tr -d 'v\n' < VERSION)
-HEADERS ?= /boot/system/develop/headers
-LIBDIR ?= /boot/system/lib
+REVISION ?= 1
+ifeq ($(shell getarch),x86_64)
+ARCH := x86_64
+SECONDARY :=
+LIBSUBDIR :=
+else ifeq ($(shell getarch),x86)
+ARCH := x86_gcc2
+SECONDARY := _x86
+LIBSUBDIR := /x86
+else
+$(error on 32-bit Haiku run: setarch x86 make)
+endif
+HEADERS ?= /boot/system/develop/headers$(LIBSUBDIR)
+LIBDIR ?= /boot/system/lib$(LIBSUBDIR)
 SRCS := $(wildcard client/Haiku/*.cpp)
 
 build/freerdp_gfx: $(SRCS) $(wildcard client/Haiku/*.h) client/Haiku/haiku_resources.rdef
@@ -20,8 +33,9 @@ package: build/freerdp_gfx
 	mkdir -p build/pkg/bin build/pkg/data/licenses
 	cp build/freerdp_gfx build/pkg/bin/
 	cp LICENSE build/pkg/data/licenses/freerdp_gfx-Apache-2.0
-	sed 's/@VERSION@/$(VERSION)/g' PackageInfo.in > build/pkg/.PackageInfo
-	package create -C build/pkg build/freerdp_gfx-$(VERSION)-1-x86_64.hpkg
+	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@REVISION@/$(REVISION)/g' -e 's/@ARCH@/$(ARCH)/g' \
+		-e 's/@SECONDARY@/$(SECONDARY)/g' PackageInfo.in > build/pkg/.PackageInfo
+	package create -C build/pkg build/freerdp_gfx-$(VERSION)-$(REVISION)-$(ARCH).hpkg
 
 clean:
 	rm -rf build

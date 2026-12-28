@@ -35,8 +35,15 @@ releases.
 
 ## Build
 
+64-bit:
+
     pkgman install freerdp_devel
     make package
+
+32-bit:
+
+    pkgman install freerdp_x86_devel
+    setarch x86 make package
 
 ## The change
 
