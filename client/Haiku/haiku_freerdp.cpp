@@ -228,6 +228,8 @@ static void haiku_size_scaled_window(RDPWindow* window, rdpSettings* settings, i
 		w = width * scale;
 		h = height * scale;
 	}
+	// as small as the user likes, but never gone
+	window->SetSizeLimits(159, 32767, 119, 32767);
 	window->ResizeTo((int)w - 1, (int)h - 1);
 }
 
