@@ -14,7 +14,7 @@ AVCODEC := libavcodec$(shell pkg-config --modversion libavcodec | cut -d. -f1)
 AVUTIL := libavutil$(shell pkg-config --modversion libavutil | cut -d. -f1)
 # trixie's package has the plain name; another release's carries it, which APM looks for
 CODENAME := $(shell . /etc/os-release; echo $$VERSION_CODENAME)
-DEB := build/freerdp-gfx_$(VERSION)-11_amd64$(if $(filter trixie,$(CODENAME)),,.$(CODENAME)).deb
+DEB := build/freerdp-gfx_$(VERSION)-13_amd64$(if $(filter trixie,$(CODENAME)),,.$(CODENAME)).deb
 # the package installs only on the Vitruvian it was built on
 VOS_VERSION := $(shell dpkg-query -W -f='$${Version}' vos)
 
@@ -28,15 +28,21 @@ build/freerdp_gfx: $(SRCS) $(wildcard client/Haiku/*.h) client/Haiku/haiku_resou
 
 deb: build/freerdp_gfx
 	rm -rf build/deb
-	mkdir -p build/deb/DEBIAN build/deb/usr/bin build/deb/usr/share/doc/freerdp-gfx
-	cp -a build/freerdp_gfx build/deb/usr/bin/
+	mkdir -p build/deb/DEBIAN build/deb/usr/bin build/deb/usr/share/doc/freerdp-gfx build/deb/system/apps
+	# under /system, where vos-bundle gives a program its icon and signature
+	cp -a build/freerdp_gfx build/deb/system/apps/
+	ln -s /system/apps/freerdp_gfx build/deb/usr/bin/freerdp_gfx
+	mkdir -p build/deb/system/data/deskbar/menu/Applications
+	ln -s /system/apps/freerdp_gfx "build/deb/system/data/deskbar/menu/Applications/FreeRDP GFX"
 	cp LICENSE build/deb/usr/share/doc/freerdp-gfx/copyright
-	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-11' 'Architecture: amd64' \
+	printf '%s\n' 'Package: freerdp-gfx' 'Version: $(VERSION)-13' 'Architecture: amd64' \
 		'Maintainer: ablyssx74 <ablyssx74@users.noreply.github.com>' \
 		'Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libfreerdp-client3-3, libfreerdp3-3, libwinpr3-3, $(AVCODEC), $(AVUTIL), libgl1' \
 		'Suggests: vos-nvidia' \
 		'Description: FreeRDP in a native Vitruvian window' \
-		' Run it in Terminal as freerdp_gfx.' > build/deb/DEBIAN/control
+		' Start it from the Applications menu, or in Terminal as freerdp_gfx.' > build/deb/DEBIAN/control
+	printf '%s\n' '#!/bin/sh' '# a .deb carries no file attributes: the icon is copied from the resources' 'resattr -O -o /system/apps/freerdp_gfx /system/apps/freerdp_gfx || true' 'mimeset -f /system/apps/freerdp_gfx || true' > build/deb/DEBIAN/postinst
+	chmod 755 build/deb/DEBIAN/postinst
 	dpkg-deb --root-owner-group --build build/deb $(DEB)
 
 clean:

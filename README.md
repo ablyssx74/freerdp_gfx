@@ -9,6 +9,10 @@ It installs as `freerdp_gfx` beside the system's `freerdp` and uses the system's
 
 ## Use
 
+Start **FreeRDP GFX** from the Applications menu, or run `freerdp_gfx` with no options, for a window where you keep your
+servers and choose the display, monitor and picture. A password is kept only if you tick "Remember the password"; it goes
+to the system's keystore, which asks you before the program may use it.
+
 In Terminal:
 
     freerdp_gfx /u:NAME /v:ADDRESS /gfx:AVC420 /f
