@@ -16,6 +16,10 @@ In Terminal:
 `/f` is full screen; to close it, rest the pointer at the top middle of the screen until a yellow
 bar appears. Leave `/f` out for a window, and set its size with `/size:1280x720`.
 
+**Two monitors:** add `/monitors:0` to `/f` for the left (or top) one, or `/monitors:1` for the right (or bottom) one.
+
+    freerdp_gfx /u:NAME /v:ADDRESS /gfx:AVC420 /f /monitors:1
+
 **A window you can resize:** add `/smart-sizing` and leave out `/f`. The picture is stretched or shrunk to the window, keeping
 its shape, and the pointer is adjusted to match. `/smart-sizing:1280x720` sets the window's first size.
 

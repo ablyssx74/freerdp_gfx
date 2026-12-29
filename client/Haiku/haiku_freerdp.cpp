@@ -265,6 +265,52 @@ static BOOL haiku_desktop_resize(rdpContext* context)
 	return done;
 }
 
+// Where /f goes: /monitors:0 is the left (or top) monitor, /monitors:1 the next one; without it, the main screen.
+// V\OS has a screen for each monitor. Haiku has one screen, which two monitors combined into one wide or tall desktop share.
+static BRect haiku_fullscreen_frame(rdpSettings* settings)
+{
+	BScreen screen;
+	BRect frame = screen.Frame();
+	if (settings->NumMonitorIds == 0)
+		return frame;
+
+	const UINT32* ids = settings->MonitorIds;
+	if (ids == NULL)
+		return frame;
+
+	BRect monitors[8];
+	uint32 count = 0;
+	BScreen each;
+	do {
+		// kept in order from the left, then from the top
+		BRect one = each.Frame();
+		uint32 at = count++;
+		for (; at > 0 && (one.left < monitors[at - 1].left
+				|| (one.left == monitors[at - 1].left && one.top < monitors[at - 1].top)); at--)
+			monitors[at] = monitors[at - 1];
+		monitors[at] = one;
+	} while (count < 8 && each.SetToNext() == B_OK);
+
+	if (count > 1)
+		return *ids < count ? monitors[*ids] : frame;
+
+	display_mode mode;
+	if (*ids > 1 || screen.GetMode(&mode) != B_OK)
+		return frame;
+
+	if (mode.virtual_width == 2 * mode.timing.h_display)
+	{
+		frame.left += *ids * mode.timing.h_display;
+		frame.right = frame.left + mode.timing.h_display - 1;
+	}
+	else if (mode.virtual_height == 2 * mode.timing.v_display)
+	{
+		frame.top += *ids * mode.timing.v_display;
+		frame.bottom = frame.top + mode.timing.v_display - 1;
+	}
+	return frame;
+}
+
 static BOOL haiku_pre_connect(freerdp* instance)
 {
 	int rc;
@@ -306,9 +352,9 @@ static BOOL haiku_pre_connect(freerdp* instance)
 
 	if (settings->Fullscreen)
 	{
-		BScreen screen;
-		settings->DesktopWidth = (UINT32) screen.Frame().right + 1;
-		settings->DesktopHeight = (UINT32) screen.Frame().bottom + 1;
+		BRect frame = haiku_fullscreen_frame(settings);
+		settings->DesktopWidth = (UINT32) frame.Width() + 1;
+		settings->DesktopHeight = (UINT32) frame.Height() + 1;
 	}
 
 	if (!freerdp_client_load_addins(instance->context->channels, instance->settings))
@@ -344,7 +390,11 @@ static BOOL haiku_post_connect(freerdp* instance)
 		BRect rect = BRect(50, 50, 50 + gdi->width, 50 + gdi->height);
 
 		if (settings->Fullscreen)
-			rect = BRect(0, 0, gdi->width, gdi->height);
+		{
+			rect = haiku_fullscreen_frame(settings);
+			rect.right = rect.left + gdi->width;
+			rect.bottom = rect.top + gdi->height;
+		}
 		
 		if (settings->WindowTitle != NULL)
 			snprintf(wndTitle, 255, "%s", settings->WindowTitle);
@@ -354,6 +404,9 @@ static BOOL haiku_post_connect(freerdp* instance)
 			snprintf(wndTitle, 255, "FreeRDP: %S:%u", settings->ServerHostname, settings->ServerPort);
 
 		h_context->window = new RDPWindow(rect, wndTitle, instance);
+		// no border to reach over onto the other monitor
+		if (settings->Fullscreen)
+			h_context->window->SetLook(B_NO_BORDER_WINDOW_LOOK);
 		if (settings->SmartSizing)
 		{
 			RDPView* view = h_context->window->view;
