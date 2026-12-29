@@ -30,9 +30,11 @@ build/freerdp_gfx: $(SRCS) $(wildcard client/Haiku/*.h) client/Haiku/haiku_resou
 
 package: build/freerdp_gfx
 	rm -rf build/pkg
-	mkdir -p build/pkg/bin build/pkg/data/licenses build/pkg/data/deskbar/menu/Applications
-	cp build/freerdp_gfx build/pkg/bin/
-	ln -s ../../../../bin/freerdp_gfx "build/pkg/data/deskbar/menu/Applications/FreeRDP GFX"
+	mkdir -p build/pkg/apps build/pkg/bin build/pkg/data/licenses build/pkg/data/deskbar/menu/Applications
+	# in apps, where drawers and launchers look, with a link for Terminal
+	cp build/freerdp_gfx build/pkg/apps/
+	ln -s ../apps/freerdp_gfx build/pkg/bin/freerdp_gfx
+	ln -s ../../../../apps/freerdp_gfx "build/pkg/data/deskbar/menu/Applications/FreeRDP GFX"
 	cp LICENSE build/pkg/data/licenses/freerdp_gfx-Apache-2.0
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@REVISION@/$(REVISION)/g' -e 's/@ARCH@/$(ARCH)/g' \
 		-e 's/@SECONDARY@/$(SECONDARY)/g' PackageInfo.in > build/pkg/.PackageInfo
