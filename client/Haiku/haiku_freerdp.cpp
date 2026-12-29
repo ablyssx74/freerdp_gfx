@@ -43,6 +43,10 @@
 #include <Alert.h>
 #include <Rect.h>
 
+#include "haiku_connect.h"
+
+#include <String.h>
+
 #include <freerdp/gdi/gfx.h>
 #include <freerdp/channels/rdpgfx.h>
 #include <freerdp/client/rdpgfx.h>
@@ -101,10 +105,79 @@ static bool haiku_ask_credentials(rdpSettings* settings)
 	return (settings->Password = haiku_ask("Password", true)) != NULL;
 }
 
+// set for a session of the connection window, which says itself how the session went
+static bool haiku_in_session = false;
+
 static void haiku_tell(const char* message)
 {
 	fprintf(stderr, "%s\n", message);
+	if (haiku_in_session)
+		return;
 	(new BAlert("FreeRDP", message, "OK", NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
+}
+
+// how the connection went, for the window that started this session
+static int haiku_result = HAIKU_SESSION_OK;
+
+static bool haiku_fingerprint_is_pem(DWORD flags)
+{
+#ifdef VERIFY_CERT_FLAG_FP_IS_PEM
+	return (flags & VERIFY_CERT_FLAG_FP_IS_PEM) != 0;
+#else
+	return false;
+#endif
+}
+
+// A session started by the connection window has no Terminal to ask in.
+static DWORD haiku_ask_trust(const char* question)
+{
+	BAlert* alert = new BAlert("certificate", question, "Cancel", "Only this time", "Trust", B_WIDTH_AS_USUAL,
+		B_WARNING_ALERT);
+	alert->SetShortcut(0, B_ESCAPE);
+	switch (alert->Go()) {
+		case 2:
+			return 1;
+		case 1:
+			return 2;
+		default:
+			return 0;
+	}
+}
+
+static DWORD haiku_verify_certificate(freerdp* instance, const char* host, UINT16 port, const char* common_name,
+	const char* subject, const char* issuer, const char* fingerprint, DWORD flags)
+{
+	BString question;
+	question << "The certificate of " << host << " is not known.\n\nName: " << common_name << "\nIssued by: " << issuer;
+	if (!haiku_fingerprint_is_pem(flags))
+		question << "\nFingerprint: " << fingerprint;
+	question << "\n\nConnect to it?";
+	return haiku_ask_trust(question.String());
+}
+
+static DWORD haiku_verify_changed_certificate(freerdp* instance, const char* host, UINT16 port, const char* common_name,
+	const char* subject, const char* issuer, const char* fingerprint, const char* old_subject, const char* old_issuer,
+	const char* old_fingerprint, DWORD flags)
+{
+	BString question;
+	question << "The certificate of " << host << " HAS CHANGED since the last connection. Someone may be in between, or "
+		"the server was set up anew.\n\nName: " << common_name << "\nIssued by: " << issuer;
+	if (!haiku_fingerprint_is_pem(flags))
+		question << "\nNew fingerprint: " << fingerprint;
+	question << "\n\nConnect to it?";
+	return haiku_ask_trust(question.String());
+}
+
+// the password of such a session comes on standard input
+static bool haiku_read_password(rdpSettings* settings)
+{
+	char line[512];
+	if (fgets(line, sizeof(line), stdin) == NULL)
+		return false;
+	line[strcspn(line, "\r\n")] = '\0';
+	bool set = freerdp_settings_set_string(settings, FreeRDP_Password, line);
+	memset(line, 0, sizeof(line));
+	return set;
 }
 
 // the connection, and set once its thread has finished with it
@@ -474,6 +547,12 @@ static DWORD haiku_client_run(LPVOID arg)
 			case FREERDP_ERROR_CONNECT_WRONG_PASSWORD:
 			case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
 				haiku_tell("Sign-in failed: check the user name and password.");
+				haiku_result = HAIKU_SESSION_SIGN_IN_FAILED;
+				break;
+			case FREERDP_ERROR_CONNECT_CANCELLED:
+				break;
+			default:
+				haiku_result = HAIKU_SESSION_NO_CONNECTION;
 				break;
 		}
 		return 0;
@@ -523,6 +602,8 @@ static DWORD haiku_client_run(LPVOID arg)
 	bool refused = !haiku_signed_in && freerdp_error_info(instance) == ERRINFO_RPC_INITIATED_DISCONNECT;
 
 	freerdp_disconnect(instance);
+	if (refused)
+		haiku_result = HAIKU_SESSION_SIGN_IN_FAILED;
 	if (refused)
 		haiku_tell("Sign-in failed: the server ended the session at once. Check the user name and password.");
 	return 0;
@@ -581,6 +662,12 @@ int main(int argc, char* argv[])
 	rdpSettings* settings;
 	BOOL appThreadReady = FALSE;
 
+	// without options: ask in a window where to connect
+	if (argc == 1)
+		return haiku_connect_window(argv[0]);
+	const bool session = getenv(HAIKU_SESSION_VARIABLE) != NULL;
+	haiku_in_session = session;
+
 	RdpClientEntry(&clientEntryPoints);
 	context = freerdp_client_context_new(&clientEntryPoints);
 
@@ -596,7 +683,12 @@ int main(int argc, char* argv[])
 		goto fail;
 	}
 
-	if (settings->ServerHostname != NULL && !haiku_ask_credentials(settings))
+	if (session) {
+		if (!haiku_read_password(settings))
+			goto fail;
+		context->instance->VerifyCertificateEx = haiku_verify_certificate;
+		context->instance->VerifyChangedCertificateEx = haiku_verify_changed_certificate;
+	} else if (settings->ServerHostname != NULL && !haiku_ask_credentials(settings))
 		goto fail;
 
 	haiku_client_done = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -619,7 +711,7 @@ int main(int argc, char* argv[])
 	if (freerdp_client_stop(context) != 0)
 		rc = -1;
 	else
-		rc = 0;
+		rc = haiku_result;
 
 fail:
 	freerdp_client_context_free(context);

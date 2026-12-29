@@ -2,7 +2,7 @@ name			freerdp_gfx
 version			@VERSION@-@REVISION@
 architecture	@ARCH@
 summary			"FreeRDP with a picture from servers that use the graphics pipeline"
-description		"Haiku's FreeRDP window with the RDP graphics pipeline connected, so that servers such as KDE's krdp, which send their picture only that way, can be seen. Run it in Terminal as freerdp_gfx. It does not replace the freerdp command."
+description		"Haiku's FreeRDP window with the RDP graphics pipeline connected, so that servers such as KDE's krdp, which send their picture only that way, can be seen. Start it from the Applications menu for a window that keeps your servers, or run it in Terminal as freerdp_gfx. It does not replace the freerdp command."
 packager		"ablyssx74"
 vendor			"ablyssx74"
 licenses		{ "Apache v2" }
